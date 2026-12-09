@@ -184,6 +184,47 @@ another action and seeing the conflict flagged in red.
 | Developer Mode for this site | <kbd>⌃</kbd> <kbd>D</kbd> |
 | Developer Tools, console, source | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>I</kbd>, <kbd>J</kbd>, <kbd>U</kbd> |
 
+## Picture in Picture
+
+Play a video and leave its tab: it keeps playing in a floating window. Drag it
+anywhere, pull an edge or corner to resize it, and hover for the controls. The
+video shows a video starting in Picture in Picture on its own when you switch
+tabs, then moving and resizing the window, skipping ahead 15 seconds, scrubbing
+the progress bar, pausing, and returning to the tab with **Back to Tab**.
+
+<!-- demo: picture-in-picture -->
+<video src="https://github.com/user-attachments/assets/6cc0b9b8-4e85-413d-9439-6092d8f0a4c1" controls></video>
+
+- Turn the automatic switch on or off in **Settings → Tabs**: *Enable Picture in
+  Picture when you leave a video tab*, or for one site in its site controls.
+- Open it yourself from the command bar (type `pip`) or with
+  **View ▸ Picture in Picture**.
+- Skip and scrub appear when the page supports them. Drag up while scrubbing to
+  seek precisely.
+
+## AppleScript
+
+Crack can be scripted. Windows, Spaces, folders and tabs are in its scripting
+dictionary, with each tab's title and URL, and you can select, close and reload
+tabs or run JavaScript in them. Open the dictionary in Script Editor with
+**File ▸ Open Dictionary**.
+
+```applescript
+tell application "Crack"
+    set t to active tab of front window
+    return {title of t, URL of t}
+end tell
+```
+
+[Crack Browser Companion](https://github.com/April-June-August/Alfred--Crack-Browser-Companion)
+is an Alfred workflow built on it: search your Spaces and tabs from Alfred, switch
+to one, or close it. The video shows searching from Alfred with a hotkey,
+switching to a tab in a split view, closing another tab with Option-Return, and
+jumping to a pinned tab in another Space.
+
+<!-- demo: alfred -->
+<video src="https://github.com/user-attachments/assets/f2078a7a-5ea6-4b95-ba9b-60cb8593666b" controls></video>
+
 ## More
 
 <table>
