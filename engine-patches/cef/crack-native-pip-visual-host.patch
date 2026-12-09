@@ -1,0 +1,575 @@
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+@@ -6,6 +6,8 @@
+ #define CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_VIEWS_H_
+ 
+ #include <optional>
++#include <cstdint>
++#include <string>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -20,6 +22,8 @@
+ #include "ui/display/display.h"
+ #include "ui/display/display_observer.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/transform.h"
+ #include "ui/views/view_observer.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -183,6 +187,23 @@
+   bool AreControlsVisible() const;
+ 
+   // Read native controller feature state even when Crack draws the controls.
++  // In-process presentation transport, not an exported CEF interface. The
++  // matrix uses CATransform3D field/column-major order in AppKit local axes;
++  // the native host converts Y and composes the centre pivot exactly once.
++  struct ExternalVisualLayoutForCrack {
++    gfx::Size viewport;
++    gfx::Rect window_bounds;
++    gfx::RectF content_frame;
++    gfx::Transform ca_transform;
++    float corner_radius = 0;
++  };
++  bool SetExternalVisualLayoutForCrack(
++      const std::string& presentation_token,
++      uint64_t sequence,
++      std::optional<ExternalVisualLayoutForCrack> layout);
++  std::optional<uint64_t> ExternalVisualSequenceForCrack() const;
++  bool HasExternalVisualLayoutForCrack() const;
++
+   bool PlayPauseVisibleForCrack() const { return show_play_pause_button_; }
+   bool NextTrackVisibleForCrack() const { return show_next_track_button_; }
+   bool PreviousTrackVisibleForCrack() const { return show_previous_track_button_; }
+@@ -317,6 +338,10 @@
+   // letterboxing.
+   void UpdateLayerBoundsWithLetterboxing(gfx::Size window_size);
+ 
++  void ResetExternalContentHostForCrack();
++  bool ApplyExternalContentLayoutForCrack(gfx::Size physical_size);
++  void UpdateAspectRatioForCrack();
++
+   // Toggles the play/pause control through the |controller_| and updates the
+   // |play_pause_controls_view_| toggled state to reflect the current playing
+   // state.
+@@ -478,6 +503,10 @@
+ 
+   // Views to be shown. The views are first temporarily owned by view_holder_,
+   // then passed to this widget's ContentsView which takes ownership.
++  raw_ptr<views::View> external_content_host_for_crack_ = nullptr;
++  std::optional<ExternalVisualLayoutForCrack> external_visual_layout_for_crack_;
++  std::string external_visual_token_for_crack_;
++  std::optional<uint64_t> external_visual_sequence_for_crack_;
+   raw_ptr<views::View> window_background_view_ = nullptr;
+   raw_ptr<views::View> video_view_ = nullptr;
+   raw_ptr<views::View> controls_scrim_view_ = nullptr;
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+ 
+ #include <memory>
++#include <cmath>
+ #include <string>
+ 
+ #include "base/check.h"
+@@ -47,6 +48,7 @@
+ #include "chrome/grit/generated_resources.h"
+ #include "components/global_media_controls/public/format_duration.h"
+ #include "components/vector_icons/vector_icons.h"
++#include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+ #include "content/public/browser/immersive_playback_options.h"
+ #include "content/public/browser/media_session.h"
+ #include "content/public/browser/navigation_controller.h"
+@@ -70,12 +72,16 @@
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/favicon_size.h"
+ #include "ui/gfx/geometry/resize_utils.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/size_conversions.h"
++#include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/gfx/text_constants.h"
+ #include "ui/views/background.h"
+ #include "ui/views/controls/image_view.h"
+ #include "ui/views/controls/label.h"
+ #include "ui/views/widget/widget_delegate.h"
++#include "ui/views/widget/native_widget_private.h"
+ #include "ui/views/window/frame_view.h"
+ #include "url/origin.h"
+ 
+@@ -961,7 +967,9 @@
+ void VideoOverlayWindowViews::UpdateMaxSize(const gfx::Rect& work_area) {
+   // An empty |work_area| is not valid, but it is sometimes reported as a
+   // transient value.
+-  if (work_area.IsEmpty()) {
++  if (work_area.IsEmpty() || HasExternalVisualLayoutForCrack()) {
++    // App policy owns the logical limits while a visual lease is
++    // active; Chromium's stock physical-window clamp must not add a second one.
+     return;
+   }
+ 
+@@ -1330,9 +1338,15 @@
+   //
+   // All interactable controls MUST remain on a single topmost layer
+   // (`controls_container_view_`) in order for gesture events to work properly.
+-  window_background_view_ =
+-      AddChildView(&view_holder_, std::move(window_background_view));
+-  video_view_ = AddChildView(&view_holder_, std::move(video_view));
++  auto content_host = std::make_unique<views::View>();
++  content_host->SetPaintToLayer(ui::LAYER_NOT_DRAWN);
++  content_host->layer()->SetFillsBoundsOpaquely(false);
++  content_host->layer()->SetName("VideoOverlayWindowViews:ExternalContentHostForCrack");
++  external_content_host_for_crack_ =
++      AddChildView(&view_holder_, std::move(content_host));
++  window_background_view_ = external_content_host_for_crack_->AddChildView(
++      std::move(window_background_view));
++  video_view_ = external_content_host_for_crack_->AddChildView(std::move(video_view));
+   controls_scrim_view_ =
+       AddChildView(&view_holder_, std::move(controls_scrim_view));
+   controls_top_scrim_view_ =
+@@ -1432,6 +1446,12 @@
+   if (!native_widget() || GetBounds().IsEmpty() || GetNaturalSize().IsEmpty()) {
+     return;
+   }
++
++  if (ApplyExternalContentLayoutForCrack(window_size)) {
++    return;
++  }
++  ResetExternalContentHostForCrack();
++  external_content_host_for_crack_->SetBoundsRect(gfx::Rect(window_size));
+ 
+   gfx::Rect letterbox_region = media::ComputeLetterboxRegion(
+       gfx::Rect(gfx::Point(0, 0), window_size), GetNaturalSize());
+@@ -1481,6 +1501,130 @@
+   controller_->UpdateLayerBounds();
+ }
+ 
++bool VideoOverlayWindowViews::HasExternalVisualLayoutForCrack() const {
++  auto* contents = controller_->GetWebContents();
++  auto* owner = contents ? content::VideoPictureInPictureWindowControllerImpl::
++      FromWebContents(contents) : nullptr;
++  return owner && external_visual_layout_for_crack_ &&
++      !external_visual_token_for_crack_.empty() &&
++      owner->PictureInPictureSessionIdForCrack() == external_visual_token_for_crack_;
++}
++
++std::optional<uint64_t> VideoOverlayWindowViews::
++    ExternalVisualSequenceForCrack() const {
++  auto* contents = controller_->GetWebContents();
++  auto* owner = contents ? content::VideoPictureInPictureWindowControllerImpl::
++      FromWebContents(contents) : nullptr;
++  return owner && owner->PictureInPictureSessionIdForCrack() ==
++      external_visual_token_for_crack_ ? external_visual_sequence_for_crack_
++                                    : std::nullopt;
++}
++
++bool VideoOverlayWindowViews::SetExternalVisualLayoutForCrack(
++    const std::string& presentation_token,
++    uint64_t sequence,
++    std::optional<ExternalVisualLayoutForCrack> layout) {
++  auto* contents = controller_->GetWebContents();
++  auto* owner = contents ? content::VideoPictureInPictureWindowControllerImpl::
++      FromWebContents(contents) : nullptr;
++  if (!owner || presentation_token.empty() ||
++      owner->PictureInPictureSessionIdForCrack() != presentation_token ||
++      (external_visual_token_for_crack_ == presentation_token &&
++       external_visual_sequence_for_crack_ &&
++       sequence <= *external_visual_sequence_for_crack_)) {
++    return false;
++  }
++  external_visual_token_for_crack_ = presentation_token;
++  external_visual_sequence_for_crack_ = sequence;
++  external_visual_layout_for_crack_ = std::move(layout);
++  owner->SetExternalViewportForCrack(presentation_token,
++      external_visual_layout_for_crack_ ?
++          std::make_optional(external_visual_layout_for_crack_->viewport) :
++          std::nullopt);
++  UpdateAspectRatioForCrack();
++  if (external_visual_layout_for_crack_) {
++    // Store first: synchronous Widget resize callbacks replay this same state.
++    SetBounds(external_visual_layout_for_crack_->window_bounds);
++  }
++  UpdateLayerBoundsWithLetterboxing(GetBounds().size());
++  return true;
++}
++
++void VideoOverlayWindowViews::UpdateAspectRatioForCrack() {
++  if (!native_widget_private() || natural_size_.IsEmpty()) {
++    return;
++  }
++  gfx::Size excluded;
++  if (HasExternalVisualLayoutForCrack()) {
++    const auto& state = *external_visual_layout_for_crack_;
++    excluded = gfx::Size(
++        base::ClampRound(state.window_bounds.width() - state.content_frame.width()),
++        base::ClampRound(state.window_bounds.height() - state.content_frame.height()));
++  }
++  native_widget_private()->SetAspectRatio(gfx::SizeF(natural_size_), excluded);
++}
++
++void VideoOverlayWindowViews::ResetExternalContentHostForCrack() {
++  if (!external_content_host_for_crack_) {
++    return;
++  }
++  external_content_host_for_crack_->SetTransform(gfx::Transform());
++  auto* layer = external_content_host_for_crack_->layer();
++  layer->SetRoundedCornerRadius(gfx::RoundedCornersF());
++  layer->SetMasksToBounds(false);
++}
++
++bool VideoOverlayWindowViews::ApplyExternalContentLayoutForCrack(
++    gfx::Size physical_size) {
++  if (!HasExternalVisualLayoutForCrack()) {
++    // A cached native window may be reused by a new StartSession. An old token
++    // must not leave its rotated/inset content behind during surface updates.
++    external_visual_layout_for_crack_.reset();
++    return false;
++  }
++  const auto& state = *external_visual_layout_for_crack_;
++  const gfx::RectF& frame = state.content_frame;
++  const gfx::Size raster = gfx::ToCeiledSize(frame.size());
++  const double top_y = physical_size.height() - frame.y() - frame.height();
++  const int origin_x = base::ClampFloor(frame.x());
++  const int origin_y = base::ClampFloor(top_y);
++  external_content_host_for_crack_->SetBoundsRect(
++      gfx::Rect(gfx::Point(origin_x, origin_y), raster));
++
++  // CATransform3D field order is equivalent to gfx column-major storage.
++  // Around a centre pivot, AppKit->Views Y conversion is the sign matrix F.
++  const gfx::Transform flip = gfx::Transform::RowMajor(
++      1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
++  gfx::Transform converted = flip;
++  converted.PreConcat(state.ca_transform);
++  converted.PreConcat(flip);
++  const double cx = frame.width() / 2.0, cy = frame.height() / 2.0;
++  gfx::Transform transform = gfx::Transform::RowMajor(
++      1, 0, 0, frame.x() - origin_x + cx,
++      0, 1, 0, top_y - origin_y + cy,
++      0, 0, 1, 0, 0, 0, 0, 1);
++  transform.PreConcat(converted);
++  transform.PreConcat(gfx::Transform::RowMajor(
++      static_cast<double>(frame.width()) / raster.width(), 0, 0, -cx,
++      0, static_cast<double>(frame.height()) / raster.height(), 0, -cy,
++      0, 0, 1, 0, 0, 0, 0, 1));
++  external_content_host_for_crack_->SetTransform(transform);
++  auto* host_layer = external_content_host_for_crack_->layer();
++  host_layer->SetRoundedCornerRadius(gfx::RoundedCornersF(state.corner_radius));
++  host_layer->SetMasksToBounds(true);
++  window_background_view_->SetBoundsRect(gfx::Rect(raster));
++  const gfx::Rect video = media::ComputeLetterboxRegion(gfx::Rect(raster),
++                                                       GetNaturalSize());
++  video_view_->SetBoundsRect(video);
++  video_view_->layer()->AsSurface()->SetSurfaceSize(video.size());
++  UpdateControlsBounds();
++  if (IsOverlayViewShown()) {
++    overlay_view_->SetBoundsRect(gfx::Rect(physical_size));
++  }
++  controller_->UpdateLayerBounds();
++  return true;
++}
++
+ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   controls_container_view_->SetSize(GetBounds().size());
+ 
+@@ -1804,6 +1948,12 @@
+   // If there is an existing overlay view, remove it now.
+   RemoveOverlayViewIfExists();
+   views::Widget::Hide();
++  if (auto* contents = controller_->GetWebContents()) {
++    if (auto* owner = content::VideoPictureInPictureWindowControllerImpl::FromWebContents(contents))
++      owner->SetExternalViewportForCrack(external_visual_token_for_crack_, std::nullopt);
++  }
++  external_visual_layout_for_crack_.reset();
++  ResetExternalContentHostForCrack();
+   if (fade_animator_) {
+     fade_animator_->CancelAndReset();
+   }
+@@ -1829,6 +1979,11 @@
+ void VideoOverlayWindowViews::UpdateNaturalSize(const gfx::Size& natural_size) {
+   DCHECK(!natural_size.IsEmpty());
+   natural_size_ = natural_size;
++  if (HasExternalVisualLayoutForCrack()) {
++    UpdateAspectRatioForCrack();
++    UpdateLayerBoundsWithLetterboxing(GetBounds().size());
++    return;
++  }
+   SetAspectRatio(gfx::SizeF(natural_size_));
+ 
+   // Update the views::Widget bounds to adhere to sizing spec. This will also
+@@ -1988,7 +2143,9 @@
+   auto* video_surface = video_view_->layer()->AsSurface();
+   video_surface->SetFallbackBackgroundColor(SkColor4f::FromColor(
+       GetColorProvider()->GetColor(kColorPipWindowBackground)));
+-  video_surface->SetShowSurface(surface_id, GetBounds().size(),
++  const gfx::Size surface_size = HasExternalVisualLayoutForCrack()
++      ? video_view_->bounds().size() : GetBounds().size();
++  video_surface->SetShowSurface(surface_id, surface_size,
+                                 cc::DeadlinePolicy::UseDefaultDeadline(),
+                                 /*stretch_content_to_fill_bounds=*/true);
+ }
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h
+@@ -6,6 +6,7 @@
+ #define CONTENT_BROWSER_PICTURE_IN_PICTURE_VIDEO_PICTURE_IN_PICTURE_WINDOW_CONTROLLER_IMPL_H_
+ 
+ #include <set>
++#include <string>
+ 
+ #include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
+ #include "content/common/content_export.h"
+@@ -113,6 +114,12 @@
+ 
+   gfx::Size GetSize();
+ 
++  // Private in-process CEF presentation transport. Not part of public CEF ABI.
++  // Rotates for every StartSession, including reuse of the same native window.
++  std::string PictureInPictureSessionIdForCrack() const;
++  bool SetExternalViewportForCrack(const std::string& presentation_token,
++                                std::optional<gfx::Size> viewport);
++
+   // WebContentsObserver:
+   void MediaStartedPlaying(const MediaPlayerInfo&,
+                            const MediaPlayerId&) override;
+@@ -268,6 +275,9 @@
+   // Coordinates of the video element in WebContents coordinates.
+   gfx::Rect source_bounds_;
+ 
++  std::string presentation_token_for_crack_;
++  std::optional<gfx::Size> external_viewport_for_crack_;
++
+   // Whether the current Picture-in-Picture session is in immersive mode.
+   bool is_immersive_ = false;
+ 
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <set>
+ #include <utility>
++
++#include "base/unguessable_token.h"
+ 
+ #include "components/viz/common/surfaces/surface_id.h"
+ #include "content/browser/media/media_web_contents_observer.h"
+@@ -158,7 +160,8 @@
+ 
+ void VideoPictureInPictureWindowControllerImpl::UpdateLayerBounds() {
+   if (active_session_ && window_ && window_->IsVisible())
+-    active_session_->NotifyWindowResized(window_->GetBounds().size());
++    active_session_->NotifyWindowResized(
++        external_viewport_for_crack_.value_or(window_->GetBounds().size()));
+ }
+ 
+ bool VideoPictureInPictureWindowControllerImpl::IsPlayerActive() {
+@@ -332,6 +335,8 @@
+   }
+ 
+   source_bounds_ = source_bounds;
++  presentation_token_for_crack_ = base::UnguessableToken::Create().ToString();
++  external_viewport_for_crack_.reset();
+ 
+   active_session_ = std::make_unique<PictureInPictureSession>(
+       service, player_id, std::move(player_remote),
+@@ -391,6 +396,8 @@
+ 
+   active_session_->Shutdown();
+   active_session_ = nullptr;
++  presentation_token_for_crack_.clear();
++  external_viewport_for_crack_.reset();
+   pip_session_media_position_ = std::nullopt;
+   is_immersive_ = false;
+ }
+@@ -616,7 +623,27 @@
+ }
+ 
+ gfx::Size VideoPictureInPictureWindowControllerImpl::GetSize() {
+-  return window_->GetBounds().size();
++  return external_viewport_for_crack_.value_or(window_->GetBounds().size());
++}
++
++std::string VideoPictureInPictureWindowControllerImpl::
++    PictureInPictureSessionIdForCrack() const {
++  return active_session_ ? presentation_token_for_crack_ : std::string();
++}
++
++bool VideoPictureInPictureWindowControllerImpl::SetExternalViewportForCrack(
++    const std::string& presentation_token,
++    std::optional<gfx::Size> viewport) {
++  if (!active_session_ || presentation_token.empty() ||
++      presentation_token != presentation_token_for_crack_ ||
++      (viewport && viewport->IsEmpty())) {
++    return false;
++  }
++  if (external_viewport_for_crack_ != viewport) {
++    external_viewport_for_crack_ = viewport;
++    UpdateLayerBounds();
++  }
++  return true;
+ }
+ 
+ void VideoPictureInPictureWindowControllerImpl::MediaStartedPlaying(
+@@ -678,6 +705,8 @@
+ 
+   active_session_->Shutdown();
+   active_session_ = nullptr;
++  presentation_token_for_crack_.clear();
++  external_viewport_for_crack_.reset();
+   pip_session_media_position_ = std::nullopt;
+   is_immersive_ = false;
+ }
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -11,6 +11,7 @@
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+ #include "content/browser/media/media_web_contents_observer.h"
++#include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "cef/libcef/browser/browser_context.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -18,6 +19,8 @@
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/content_settings/core/common/content_settings_types.h"
+ #include <algorithm>
++#include <array>
++#include <limits>
+ #include <cmath>
+ #include "base/strings/utf_string_conversions.h"
+ #include "content/public/browser/media_session.h"
+@@ -28,8 +31,79 @@
+ #include "content/public/browser/web_contents.h"
+ #include "services/media_session/public/cpp/media_metadata.h"
+ #include "services/media_session/public/cpp/media_position.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/size_conversions.h"
+ 
+ namespace {
++// Geometry here is explicit transport data, not browser UI policy. gfx uses
++// integer DIP raster sizes; retain fractional content geometry in its transform.
++bool CrackFiniteCoordinate(double value) {
++  return std::isfinite(value) &&
++      std::abs(value) < std::numeric_limits<int>::max();
++}
++
++std::optional<gfx::RectF> CrackVisualRect(const base::DictValue* dict) {
++  if (!dict) return std::nullopt;
++  const auto x = dict->FindDouble("x"), y = dict->FindDouble("y");
++  const auto w = dict->FindDouble("width"), h = dict->FindDouble("height");
++  if (!x || !y || !w || !h || !CrackFiniteCoordinate(*x) ||
++      !CrackFiniteCoordinate(*y) || !CrackFiniteCoordinate(*w) ||
++      !CrackFiniteCoordinate(*h) || *w <= 0 || *h <= 0 ||
++      !CrackFiniteCoordinate(*x + *w) || !CrackFiniteCoordinate(*y + *h)) {
++    return std::nullopt;
++  }
++  return gfx::RectF(*x, *y, *w, *h);
++}
++
++std::optional<VideoOverlayWindowViews::ExternalVisualLayoutForCrack>
++CrackVisualLayout(const base::DictValue& params) {
++  auto window = CrackVisualRect(params.FindDict("windowBounds"));
++  auto frame = CrackVisualRect(params.FindDict("contentFrame"));
++  const auto* viewport = params.FindDict("viewport");
++  const auto vw = viewport ? viewport->FindDouble("width") : std::nullopt;
++  const auto vh = viewport ? viewport->FindDouble("height") : std::nullopt;
++  const auto radius = params.FindDouble("cornerRadius");
++  const auto* raw = params.FindList("transform");
++  if (!window || !frame || !vw || !vh || !CrackFiniteCoordinate(*vw) ||
++      !CrackFiniteCoordinate(*vh) || *vw <= 0 || *vh <= 0 ||
++      !radius || !std::isfinite(*radius) || *radius < 0 ||
++      *radius > std::min(frame->width(), frame->height()) / 2 ||
++      !gfx::RectF(window->size()).Contains(*frame) || !raw || raw->size() != 16) {
++    return std::nullopt;
++  }
++  std::array<double, 16> values;
++  for (size_t i = 0; i < values.size(); ++i) {
++    auto value = (*raw)[i].GetIfDouble();
++    if (!value || !std::isfinite(*value)) return std::nullopt;
++    values[i] = *value;
++  }
++  auto matrix = gfx::Transform::ColMajor(values);
++  // A 4x4 inverse alone does not prove invertibility of the projected z=0 plane.
++  const double a = matrix.rc(0, 0), b = matrix.rc(0, 1), c = matrix.rc(0, 3);
++  const double d = matrix.rc(1, 0), e = matrix.rc(1, 1), f = matrix.rc(1, 3);
++  const double g = matrix.rc(3, 0), h = matrix.rc(3, 1), i = matrix.rc(3, 3);
++  const double determinant = a * (e*i-f*h) - b * (d*i-f*g) + c * (d*h-e*g);
++  if (!matrix.IsInvertible() || !std::isfinite(determinant) || determinant == 0) {
++    return std::nullopt;
++  }
++  for (double x : {-frame->width()/2.0, frame->width()/2.0}) {
++    for (double y : {-frame->height()/2.0, frame->height()/2.0}) {
++      const double w = g*x + h*y + i;
++      if (!std::isfinite(w) || w <= 0 ||
++          !CrackFiniteCoordinate((a*x+b*y+c)/w) ||
++          !CrackFiniteCoordinate((d*x+e*y+f)/w)) return std::nullopt;
++    }
++  }
++  VideoOverlayWindowViews::ExternalVisualLayoutForCrack state;
++  state.viewport = gfx::ToRoundedSize(gfx::SizeF(*vw, *vh));
++  state.window_bounds = gfx::ToRoundedRect(*window);
++  state.content_frame = *frame;
++  state.ca_transform = matrix;
++  state.corner_radius = *radius;
++  if (state.viewport.IsEmpty() || state.window_bounds.IsEmpty()) return std::nullopt;
++  return state;
++}
++
+ // Crack/CEF transport adaptation. Product decisions stay in Crack, following
+ // Arc's behavior. All fields and actions here are Chromium browser-process state.
+ base::DictValue CrackNativeMedia(content::WebContents* contents,
+@@ -101,6 +175,16 @@
+   if (contents->HasPictureInPictureVideo()) {
+     auto* controller = content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents);
+     if (auto* overlay = static_cast<VideoOverlayWindowViews*>(controller->GetWindowForTesting())) {
++      if (auto* owner = content::VideoPictureInPictureWindowControllerImpl::FromWebContents(contents)) {
++        result.Set("pipSessionID", owner->PictureInPictureSessionIdForCrack());
++        const gfx::Size viewport = owner->GetSize();
++        base::DictValue logical;
++        logical.Set("width", viewport.width()); logical.Set("height", viewport.height());
++        result.Set("pipLogicalViewport", std::move(logical));
++      }
++      result.Set("pipVisualActive", overlay->HasExternalVisualLayoutForCrack());
++      if (auto sequence = overlay->ExternalVisualSequenceForCrack())
++        result.Set("pipVisualSequence", static_cast<double>(*sequence));
+       result.Set("pipPlayPauseVisible", overlay->PlayPauseVisibleForCrack());
+       result.Set("pipNextTrackVisible", overlay->NextTrackVisibleForCrack());
+       result.Set("pipPreviousTrackVisible", overlay->PreviousTrackVisibleForCrack());
+@@ -178,6 +262,37 @@
+       return result;
+     }
+     session->ExitPictureInPicture();
++  }
++  else if (*action == "pipVisualLayout") {
++    result.Set("accepted", false);
++    const auto* token = params->FindString("pipSessionID");
++    const auto sequence = params->FindDouble("sequence");
++    const auto enabled = params->FindBool("enabled");
++    // Integers above 2^53-1 cannot be represented exactly by this JSON transport.
++    const double largest_exact = std::ldexp(1.0, std::numeric_limits<double>::digits) - 1;
++    if (!contents->HasPictureInPictureVideo() || !token || !sequence ||
++        !std::isfinite(*sequence) || *sequence < 0 || *sequence > largest_exact ||
++        std::floor(*sequence) != *sequence || !enabled) {
++      result.Set("error", "Invalid or inactive native PiP visual request"); return result;
++    }
++    auto* owner = content::VideoPictureInPictureWindowControllerImpl::FromWebContents(contents);
++    if (!owner || owner->PictureInPictureSessionIdForCrack() != *token) {
++      result.Set("error", "Native PiP presentation changed"); return result;
++    }
++    auto* overlay = static_cast<VideoOverlayWindowViews*>(owner->GetWindowForTesting());
++    if (!overlay) { result.Set("error", "Native PiP window missing"); return result; }
++    std::optional<VideoOverlayWindowViews::ExternalVisualLayoutForCrack> layout;
++    if (*enabled) {
++      layout = CrackVisualLayout(*params);
++      if (!layout) { result.Set("error", "Invalid native PiP visual geometry"); return result; }
++    }
++    if (!overlay->SetExternalVisualLayoutForCrack(*token,
++            static_cast<uint64_t>(*sequence), std::move(layout))) {
++      result.Set("error", "Stale native PiP visual sequence"); return result;
++    }
++    result.Set("pipSessionID", *token);
++    result.Set("pipVisualSequence", *sequence);
++    result.Set("pipVisualActive", overlay->HasExternalVisualLayoutForCrack());
+   }
+   else if (*action == "externalControls") {
+     // CEF transport adaptation: Crack has already attached its source-bound

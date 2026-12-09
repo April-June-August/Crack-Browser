@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "download-abort.patch",
+  "patch_sha256": "ab12abb53be98fbab9207b7050a95d7d311d4cfeb5607cc61b44e0cfc99d3ba4",
+  "files": [
+    {
+      "path": "cef/libcef/browser/net_service/resource_request_handler_wrapper.cc",
+      "before": "ef1527f29da7d5f11aa35722f43ec5f9032e68ec7878232e47995a3259643a99",
+      "after": "41f5bbfaf0e217b3e6f3356b6f5965ce5433bca872ef164a32994db59d969253"
+    },
+    {
+      "path": "content/browser/BUILD.gn",
+      "before": "9419aa1fbfc0f5e2e80f1391e13ac919cd1e2dd97053d50f78353a8fb206f1d3",
+      "after": "3d10dc77d2a07144ded20161f235594bb455c3b37cbfeb3538cdf59541519b66"
+    },
+    {
+      "path": "content/browser/download/crack_download_requests.cc",
+      "before": null,
+      "after": "4643245a1a4e147de695de2e01ac6196709d53efbdd4ea8593d2dd1d8b9fdef7"
+    },
+    {
+      "path": "content/browser/renderer_host/navigation_request.cc",
+      "before": "5d1114e2e70f114ea8614079ad7639dd8a0c4f89d441a339e2fa50aa6a71a92f",
+      "after": "6bfb37ff266cf65a5b4f07ebc6fc3aeefd767a8b84c935a4c9e92b4b7e893bed"
+    },
+    {
+      "path": "content/public/browser/BUILD.gn",
+      "before": "d1351708589b93c15436b1a081ab437a5e60a05347696cb366b508f483531910",
+      "after": "6357896aa9e3af1d4992eb9059255593620279b4326c7c6f1cf0adf06b421fa5"
+    },
+    {
+      "path": "content/public/browser/crack_download_requests.h",
+      "before": null,
+      "after": "b2ce615880374887408839a83b4cac5efaaec05382bfbb3b5cf486ad0b1ad848"
+    }
+  ]
+}

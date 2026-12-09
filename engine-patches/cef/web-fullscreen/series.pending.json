@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "web-fullscreen.patch",
+  "patch_sha256": "a63572d878b18ec12d1840389766967f04b21af7347b50f6cccecdf0e9d56665",
+  "files": [
+    {
+      "path": "cef/libcef/browser/views/native_widget_mac.h",
+      "before": "859bafcc26f2300b9e5942a0fa88462a2c1e470632e7f1d466da4a82fb2e7df3",
+      "after": "41bb076e18b0100d9c8af0fcfbf080979a53335bd87afc88dee6aa75af901b5a"
+    },
+    {
+      "path": "cef/libcef/browser/views/native_widget_mac.mm",
+      "before": "4c66d48c2a8b87fd7d55d0285adb3ebc6acc371d299b9e1d6c19ddd8685d3b35",
+      "after": "4b9f5ea6d65cd4bceb1f3cc862a4b658bf72840a2c84f3768959b510b0d2b0a2"
+    }
+  ]
+}

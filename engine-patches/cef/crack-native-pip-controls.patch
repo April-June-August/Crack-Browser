@@ -1,0 +1,31 @@
+--- a/libcef/browser/devtools/devtools_controller.cc
++++ b/libcef/browser/devtools/devtools_controller.cc
+@@ -9,6 +9,7 @@
+ #include "cef/libcef/browser/devtools/devtools_util.h"
+ #include "cef/libcef/browser/thread_util.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+ #include <algorithm>
+ #include <cmath>
+ #include "base/strings/utf_string_conversions.h"
+@@ -107,6 +108,20 @@
+   }
+   else if (*action == "enterPiP") session->EnterPictureInPicture();
+   else if (*action == "exitPiP") session->ExitPictureInPicture();
++  else if (*action == "externalControls") {
++    // CEF transport adaptation: Crack has already attached its source-bound
++    // native controls. Suppress Chromium's duplicate control/title layers,
++    // preserving the actual native video surface and controller.
++    if (contents->HasPictureInPictureVideo()) {
++      auto* native = content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents);
++      auto* overlay = static_cast<VideoOverlayWindowViews*>(native->GetWindowForTesting());
++      if (overlay) {
++        if (params->FindBool("external").value_or(false))
++          overlay->ForceControlsVisibleForTesting(false, false);
++        else overlay->StopForcingControlsVisibleForTesting();
++      }
++    }
++  }
+   else if (*action == "closePiP") {
+     if (contents->HasPictureInPictureVideo())
+       content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents)->Close(params->FindBool("pause").value_or(false));

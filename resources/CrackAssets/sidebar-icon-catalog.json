@@ -1,0 +1,389 @@
+{
+  "space": [
+    "star",
+    "bookmark",
+    "heart",
+    "flag",
+    "flash",
+    "triangle",
+    "medical",
+    "notifications",
+    "bulb",
+    "shapes",
+    "grid",
+    "apps",
+    "layers",
+    "server",
+    "albums",
+    "copy",
+    "folder",
+    "fileTrayFull",
+    "calendar",
+    "mail",
+    "checkbox",
+    "document",
+    "book",
+    "chatBubbleEllipses",
+    "people",
+    "terminal",
+    "construction",
+    "square",
+    "egg",
+    "ellipse",
+    "moon",
+    "sunny",
+    "planet",
+    "leaf",
+    "cloud",
+    "paw",
+    "bag",
+    "gift",
+    "bed",
+    "restaurant",
+    "barbell",
+    "airplane",
+    "musicalNote",
+    "colorPallete",
+    "video",
+    "bandage",
+    "code",
+    "baseball",
+    "cloudOutline",
+    "map",
+    "bonfire",
+    "pizza",
+    "skull",
+    "receipt",
+    "thumbsUp",
+    "train"
+  ],
+  "folder": [
+    "star",
+    "bookmark",
+    "heart",
+    "flash",
+    "triangle",
+    "medical",
+    "notifications",
+    "bulb",
+    "chatBubbleEllipses",
+    "people",
+    "construction",
+    "egg",
+    "ellipse",
+    "moon",
+    "planet",
+    "leaf",
+    "cloud",
+    "paw",
+    "restaurant",
+    "airplane",
+    "musicalNote",
+    "video",
+    "code",
+    "skull"
+  ],
+  "icons": {
+    "star": {
+      "font": "ionicons",
+      "glyphName": "star",
+      "codepoint": 62779
+    },
+    "bookmark": {
+      "font": "ionicons",
+      "glyphName": "bookmark",
+      "codepoint": 61843
+    },
+    "heart": {
+      "font": "ionicons",
+      "glyphName": "heart",
+      "codepoint": 62269
+    },
+    "flag": {
+      "font": "ionicons",
+      "glyphName": "flag",
+      "codepoint": 62170
+    },
+    "flash": {
+      "font": "ionicons",
+      "glyphName": "flash",
+      "codepoint": 62179
+    },
+    "triangle": {
+      "font": "ionicons",
+      "glyphName": "triangle",
+      "codepoint": 62872
+    },
+    "medical": {
+      "font": "ionicons",
+      "glyphName": "medical",
+      "codepoint": 62455
+    },
+    "notifications": {
+      "font": "ionicons",
+      "glyphName": "notifications",
+      "codepoint": 62509
+    },
+    "bulb": {
+      "font": "ionicons",
+      "glyphName": "bulb",
+      "codepoint": 61864
+    },
+    "shapes": {
+      "font": "ionicons",
+      "glyphName": "shapes",
+      "codepoint": 62743
+    },
+    "grid": {
+      "font": "ionicons",
+      "glyphName": "grid",
+      "codepoint": 62236
+    },
+    "apps": {
+      "font": "ionicons",
+      "glyphName": "apps",
+      "codepoint": 61729
+    },
+    "layers": {
+      "font": "ionicons",
+      "glyphName": "layers",
+      "codepoint": 62320
+    },
+    "server": {
+      "font": "ionicons",
+      "glyphName": "server",
+      "codepoint": 62737
+    },
+    "albums": {
+      "font": "ionicons",
+      "glyphName": "albums",
+      "codepoint": 61711
+    },
+    "copy": {
+      "font": "ionicons",
+      "glyphName": "copy",
+      "codepoint": 62059
+    },
+    "folder": {
+      "font": "ionicons",
+      "glyphName": "folder",
+      "codepoint": 62194
+    },
+    "fileTrayFull": {
+      "font": "ionicons",
+      "glyphName": "file-tray-full",
+      "codepoint": 62149
+    },
+    "calendar": {
+      "font": "ionicons",
+      "glyphName": "calendar",
+      "codepoint": 61879
+    },
+    "mail": {
+      "font": "ionicons",
+      "glyphName": "mail",
+      "codepoint": 62437
+    },
+    "checkbox": {
+      "font": "ionicons",
+      "glyphName": "checkbox",
+      "codepoint": 61948
+    },
+    "document": {
+      "font": "ionicons",
+      "glyphName": "document",
+      "codepoint": 62086
+    },
+    "book": {
+      "font": "ionicons",
+      "glyphName": "book",
+      "codepoint": 61840
+    },
+    "chatBubbleEllipses": {
+      "font": "ionicons",
+      "glyphName": "chatbubble-ellipses",
+      "codepoint": 61939
+    },
+    "people": {
+      "font": "ionicons",
+      "glyphName": "people",
+      "codepoint": 62545
+    },
+    "terminal": {
+      "font": "ionicons",
+      "glyphName": "terminal",
+      "codepoint": 62821
+    },
+    "construction": {
+      "font": "ionicons",
+      "glyphName": "construct",
+      "codepoint": 62050
+    },
+    "square": {
+      "font": "ionicons",
+      "glyphName": "square",
+      "codepoint": 62773
+    },
+    "egg": {
+      "font": "ionicons",
+      "glyphName": "egg",
+      "codepoint": 62107
+    },
+    "ellipse": {
+      "font": "ionicons",
+      "glyphName": "ellipse-sharp",
+      "codepoint": 62110
+    },
+    "moon": {
+      "font": "ionicons",
+      "glyphName": "moon",
+      "codepoint": 62479
+    },
+    "sunny": {
+      "font": "ionicons",
+      "glyphName": "sunny",
+      "codepoint": 62797
+    },
+    "planet": {
+      "font": "ionicons",
+      "glyphName": "planet",
+      "codepoint": 62578
+    },
+    "leaf": {
+      "font": "ionicons",
+      "glyphName": "leaf",
+      "codepoint": 62323
+    },
+    "cloud": {
+      "font": "ionicons",
+      "glyphName": "cloud",
+      "codepoint": 62011
+    },
+    "paw": {
+      "font": "ionicons",
+      "glyphName": "paw",
+      "codepoint": 62536
+    },
+    "bag": {
+      "font": "ionicons",
+      "glyphName": "basket",
+      "codepoint": 61798
+    },
+    "gift": {
+      "font": "ionicons",
+      "glyphName": "gift",
+      "codepoint": 62206
+    },
+    "bed": {
+      "font": "ionicons",
+      "glyphName": "bed",
+      "codepoint": 61819
+    },
+    "restaurant": {
+      "font": "ionicons",
+      "glyphName": "restaurant",
+      "codepoint": 62689
+    },
+    "barbell": {
+      "font": "ionicons",
+      "glyphName": "barbell",
+      "codepoint": 61789
+    },
+    "airplane": {
+      "font": "ionicons",
+      "glyphName": "airplane",
+      "codepoint": 61705
+    },
+    "musicalNote": {
+      "font": "ionicons",
+      "glyphName": "musical-notes",
+      "codepoint": 62488
+    },
+    "colorPallete": {
+      "font": "ionicons",
+      "glyphName": "color-palette",
+      "codepoint": 62041
+    },
+    "video": {
+      "font": "ionicons",
+      "glyphName": "videocam",
+      "codepoint": 62884
+    },
+    "bandage": {
+      "font": "ionicons",
+      "glyphName": "bandage",
+      "codepoint": 61783
+    },
+    "code": {
+      "font": "ionicons",
+      "glyphName": "code",
+      "codepoint": 62029
+    },
+    "baseball": {
+      "font": "ionicons",
+      "glyphName": "baseball",
+      "codepoint": 61795
+    },
+    "cloudOutline": {
+      "font": "ionicons",
+      "glyphName": "cloud-outline",
+      "codepoint": 62006
+    },
+    "map": {
+      "font": "ionicons",
+      "glyphName": "map",
+      "codepoint": 62449
+    },
+    "bonfire": {
+      "font": "ionicons",
+      "glyphName": "bonfire",
+      "codepoint": 61837
+    },
+    "pizza": {
+      "font": "ionicons",
+      "glyphName": "pizza",
+      "codepoint": 62575
+    },
+    "skull": {
+      "font": "ionicons",
+      "glyphName": "skull",
+      "codepoint": 62764
+    },
+    "receipt": {
+      "font": "ionicons",
+      "glyphName": "receipt",
+      "codepoint": 62650
+    },
+    "thumbsUp": {
+      "font": "ionicons",
+      "glyphName": "thumbs-up",
+      "codepoint": 62833
+    },
+    "train": {
+      "font": "ionicons",
+      "glyphName": "train",
+      "codepoint": 62854
+    },
+    "rss": {
+      "font": "ionicons",
+      "glyphName": "logo-rss",
+      "codepoint": 62401
+    },
+    "github": {
+      "font": "ionicons",
+      "glyphName": "logo-github",
+      "codepoint": 62379
+    },
+    "linear": {
+      "asset": "linear"
+    },
+    "figma": {
+      "asset": "figma"
+    },
+    "search": {
+      "font": "ionicons",
+      "glyphName": "search",
+      "codepoint": 62731
+    }
+  }
+}

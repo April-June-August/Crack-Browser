@@ -1,0 +1,2049 @@
+diff --git a/cef/BUILD.gn b/cef/BUILD.gn
+--- a/cef/BUILD.gn
++++ b/cef/BUILD.gn
+@@ -1162,6 +1162,7 @@
+       "libcef/common/cdm_host_file_path.h",
+     ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ 
+diff --git a/cef/libcef/browser/devtools/devtools_controller.cc b/cef/libcef/browser/devtools/devtools_controller.cc
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -2,6 +2,7 @@
+ // reserved. Use of this source code is governed by a BSD-style license that
+ // can be found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "cef/libcef/browser/devtools/devtools_controller.h"
+ 
+ #include "base/functional/bind.h"
+@@ -376,12 +377,90 @@
+         response.Set("id", *id);
+         base::DictValue result;
+         result.Set("webContentsClone", 1);
++        result.Set("nativeDialogs", 1);
+         response.Set("result", std::move(result));
+         std::string wire;
+         base::JSONWriter::Write(response, &wire);
+         DispatchProtocolMessage(nullptr, base::as_bytes(base::span(wire)));
+         return true;
+       }
++    }
++  }
++
++  // A host must first find CrackHistory.capabilities.nativeDialogs == 1.
++  // Unknown methods in this domain never fall through to a debugging agent.
++  if (message.find("CrackDialogs.") != std::string_view::npos) {
++    auto request = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
++    if (!request) return false;
++    const auto* method = request->FindString("method");
++    const auto id = request->FindInt("id");
++    if (method && method->starts_with("CrackDialogs.")) {
++    if (!id) return false;
++    base::DictValue response;
++    response.Set("id", *id);
++    base::DictValue result;
++    const bool enabled = crack::NativeDialogsEnabled();
++    if (*method == "CrackDialogs.capabilities") {
++      result.Set("version", 1);
++      result.Set("available", true);
++      result.Set("enabled", enabled);
++      base::ListValue kinds;
++      kinds.Append("extension-install");
++      kinds.Append("extension-uninstall");
++      kinds.Append("extension-permissions");
++      kinds.Append("devtools-confirmation");
++      result.Set("kinds", std::move(kinds));
++    } else {
++      auto* bridge = enabled
++          ? crack::NativeDialogBridge::GetOrCreate(inspected_contents_)
++          : nullptr;
++      const auto* params = request->FindDict("params");
++      bool accepted = false;
++      if (bridge && params && *method == "CrackDialogs.subscribe" &&
++          params->FindInt("version") == 1) {
++        const auto* kinds = params->FindList("kinds");
++        std::vector<std::string> names;
++        bool valid = kinds != nullptr;
++        if (kinds) {
++          for (const auto& value : *kinds) {
++            if (!value.is_string()) { valid = false; break; }
++            names.push_back(value.GetString());
++          }
++        }
++        if (valid) {
++          bridge->Subscribe(std::move(names), base::BindRepeating(
++              [](base::WeakPtr<CefDevToolsController> controller,
++                 const std::string& method, base::DictValue params) {
++                if (!controller) return;
++                base::DictValue event;
++                event.Set("method", method);
++                event.Set("params", std::move(params));
++                std::string wire;
++                base::JSONWriter::Write(event, &wire);
++                controller->DispatchProtocolMessage(
++                    nullptr, base::as_bytes(base::span(wire)));
++              }, GetWeakPtr()));
++          accepted = true;
++        }
++      } else if (bridge && params && *method == "CrackDialogs.respond") {
++        // The completion may destroy this controller. Form the result first,
++        // then use only its weak pointer after consuming the request callback.
++        auto weak = GetWeakPtr();
++        accepted = bridge->Respond(*params);
++        if (!weak) return true;
++      }
++      result.Set("version", 1);
++      if (*method == "CrackDialogs.subscribe") {
++        result.Set("subscribed", accepted);
++      } else {
++        result.Set("accepted", accepted);
++      }
++    }
++    response.Set("result", std::move(result));
++    std::string wire;
++    base::JSONWriter::Write(response, &wire);
++    DispatchProtocolMessage(nullptr, base::as_bytes(base::span(wire)));
++    return true;
+     }
+   }
+ 
+diff --git a/chrome/browser/devtools/BUILD.gn b/chrome/browser/devtools/BUILD.gn
+--- a/chrome/browser/devtools/BUILD.gn
++++ b/chrome/browser/devtools/BUILD.gn
+@@ -517,6 +517,7 @@
+   if (!is_android) {
+     deps += [ "//chrome/browser/ui:browser_tab_strip_tracker" ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ static_library("test_support") {
+diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
+--- a/chrome/browser/devtools/devtools_ui_bindings.cc
++++ b/chrome/browser/devtools/devtools_ui_bindings.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/devtools/devtools_ui_bindings.h"
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ 
+ #include <stddef.h>
+ 
+@@ -884,6 +885,11 @@
+ }
+ 
+ DevToolsUIBindings::~DevToolsUIBindings() {
++  weak_factory_.InvalidateWeakPtrs();
++  auto native_requests = std::move(native_dialog_requests_);
++  for (auto& [id, bridge] : native_requests) {
++    if (bridge) bridge->Cancel(id, "request-destroyed");
++  }
+   if (!session_id_for_logging_.is_empty()) {
+     metrics::structured::StructuredMetricsClient::Record(
+         metrics::structured::events::v2::dev_tools::SessionEnd()
+@@ -2842,6 +2848,32 @@
+     const std::string& directory_path,
+     const std::u16string& message,
+     DevToolsInfoBarDelegate::Callback callback) {
++  if (crack::NativeDialogsEnabled()) {
++    auto* bridge = crack::NativeDialogBridge::GetOrCreate(
++        delegate_ ? delegate_->GetInspectedWebContents() : nullptr);
++    if (!bridge) {
++      std::move(callback).Run(false);
++      return;
++    }
++    base::DictValue fields;
++    fields.Set("kind", "devtools-confirmation");
++    // The pinned engine's complete, localized access request includes its
++    // directory. Do not replace it with an invented generic permission name.
++    fields.Set("title", base::UTF16ToUTF8(message));
++    fields.Set("primaryLabel", "Allow");
++    fields.Set("cancelLabel", "Deny");
++    auto id = std::make_shared<std::string>();
++    *id = bridge->Show(std::move(fields), {"confirm", "cancel"}, base::BindOnce(
++        [](base::WeakPtr<DevToolsUIBindings> owner,
++           std::shared_ptr<std::string> request_id,
++           DevToolsInfoBarDelegate::Callback callback,
++           crack::NativeDialogResponse response) {
++          if (owner) owner->native_dialog_requests_.erase(*request_id);
++          std::move(callback).Run(response == crack::NativeDialogResponse::kConfirm);
++        }, weak_factory_.GetWeakPtr(), id, std::move(callback)));
++    native_dialog_requests_.emplace(*id, bridge->GetWeakPtr());
++    return;
++  }
+   if (base::FeatureList::IsEnabled(::features::kDevToolsNewPermissionDialog)) {
+     ShowDirectoryPermissionDialog(directory_path, std::move(callback));
+   } else {
+diff --git a/chrome/browser/devtools/devtools_ui_bindings.h b/chrome/browser/devtools/devtools_ui_bindings.h
+--- a/chrome/browser/devtools/devtools_ui_bindings.h
++++ b/chrome/browser/devtools/devtools_ui_bindings.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_DEVTOOLS_DEVTOOLS_UI_BINDINGS_H_
+ #define CHROME_BROWSER_DEVTOOLS_DEVTOOLS_UI_BINDINGS_H_
+ 
++#include <map>
+ #include <memory>
+ #include <set>
+ #include <string>
+@@ -42,6 +43,8 @@
+ #include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/common/extension_id.h"
+ #endif
++
++namespace crack { class NativeDialogBridge; }
+ 
+ namespace content {
+ class NavigationHandle;
+@@ -518,6 +521,10 @@
+ 
+   base::UnguessableToken session_id_for_logging_;
+   bool is_local_frontend_ = false;
++  // Private native confirmations owned by this bindings instance. An owner
++  // teardown cancels them before destroying the callbacks' file-helper owner.
++  std::map<std::string, base::WeakPtr<crack::NativeDialogBridge>>
++      native_dialog_requests_;
+   base::WeakPtrFactory<DevToolsUIBindings> weak_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -4708,6 +4708,7 @@
+           [ "//chrome/browser/ui/views/extensions:extensions_toolbar_desktop" ]
+     }
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ # These are the dependencies for the "ui" target that are outside of
+@@ -5548,7 +5549,8 @@
+       # sad_tab.cc / sad_tab_view.cc check kiosk mode on ChromeOS.
+       deps += [ "//chromeos/components/kiosk" ]
+     }
+-  }
++    deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
++}
+ 
+   source_set("sad_tab_browser_tests") {
+     testonly = true
+@@ -5807,3 +5809,21 @@
+     ]
+   }
+ }
++
++# Crack private browser-process transport. This target has no dependency on
++# Chrome's Views/UI implementation targets, so callers can depend on it safely.
++source_set("crack_native_dialog_bridge") {
++  sources = [
++    "crack_native_dialog_bridge.cc",
++    "crack_native_dialog_bridge.h",
++  ]
++  public_deps = [
++    "//base",
++    "//content/public/browser",
++    "//ui/gfx",
++  ]
++  deps = [
++    "//skia",
++    "//ui/gfx/codec",
++  ]
++}
+diff --git a/chrome/browser/ui/crack_native_dialog_bridge.cc b/chrome/browser/ui/crack_native_dialog_bridge.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/crack_native_dialog_bridge.cc
+@@ -0,0 +1,197 @@
++// Crack's private browser-process UI transport. No public CEF ABI changes.
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/base64.h"
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/unguessable_token.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++
++namespace crack {
++namespace {
++std::vector<NativeDialogBridge*>& Bridges() {
++  static base::NoDestructor<std::vector<NativeDialogBridge*>> bridges;
++  return *bridges;
++}
++}  // namespace
++
++bool NativeDialogsEnabled() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      "crack-native-dialogs");
++}
++
++void SetNativeDialogIcon(base::DictValue& fields, const SkBitmap& icon) {
++  if (icon.empty()) return;
++  auto png = gfx::PNGCodec::EncodeBGRASkBitmap(icon, false);
++  if (png) fields.Set("iconPNG", base::Base64Encode(*png));
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(NativeDialogBridge);
++
++NativeDialogBridge* NativeDialogBridge::GetOrCreate(
++    content::WebContents* contents) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (!contents || contents->IsBeingDestroyed()) return nullptr;
++  CreateForWebContents(contents);
++  return FromWebContents(contents);
++}
++
++NativeDialogBridge::NativeDialogBridge(content::WebContents* contents)
++    : content::WebContentsObserver(contents),
++      content::WebContentsUserData<NativeDialogBridge>(*contents),
++      source_id_(base::UnguessableToken::Create().ToString()) {
++  Bridges().push_back(this);
++}
++
++NativeDialogBridge::~NativeDialogBridge() {
++  std::erase(Bridges(), this);
++  CancelAll("source-destroyed");
++}
++
++NativeDialogBridge* NativeDialogBridge::FindForParentWindow(
++    content::BrowserContext* context, gfx::NativeWindow parent) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (!parent) return nullptr;
++  NativeDialogBridge* match = nullptr;
++  for (auto* bridge : Bridges()) {
++    auto* contents = bridge->web_contents();
++    if (!contents || contents->IsBeingDestroyed() ||
++        contents->GetBrowserContext() != context ||
++        contents->GetTopLevelNativeWindow() != parent) continue;
++    // An ambiguous parent never selects an arbitrary profile/tab.
++    if (match) return nullptr;
++    match = bridge;
++  }
++  return match;
++}
++
++void NativeDialogBridge::Subscribe(std::vector<std::string> kinds,
++                                    Listener listener) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  subscribed_kinds_ = std::move(kinds);
++  listener_ = std::move(listener);
++}
++
++std::string NativeDialogBridge::Show(
++    base::DictValue fields,
++    std::vector<std::string> allowed_responses,
++    Completion completion) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  const std::string request_id = base::UnguessableToken::Create().ToString();
++  fields.Set("version", 1);
++  fields.Set("requestID", request_id);
++  fields.Set("sourceID", source_id_);
++  fields.Set("url", web_contents()->GetLastCommittedURL().spec());
++  base::ListValue allowed;
++  for (const auto& response : allowed_responses) allowed.Append(response);
++  fields.Set("allowedResponses", std::move(allowed));
++  pending_.emplace(request_id,
++                   Pending{std::move(fields), std::move(allowed_responses),
++                           std::move(completion)});
++  // A transport task boundary prevents synchronous completion from destroying
++  // a request owner before it has stored its request token. Arc's sheet helper
++  // likewise schedules presentation on the main queue; no duration is added.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&NativeDialogBridge::Publish,
++                               weak_factory_.GetWeakPtr(), request_id));
++  return request_id;
++}
++
++void NativeDialogBridge::Publish(const std::string& request_id) {
++  auto it = pending_.find(request_id);
++  if (it == pending_.end()) return;
++  const auto* kind = it->second.fields.FindString("kind");
++  if (!kind || !listener_ ||
++      std::find(subscribed_kinds_.begin(), subscribed_kinds_.end(), *kind) ==
++          subscribed_kinds_.end()) {
++    // No owning native window: reject, never synthesize consent.
++    Cancel(request_id, "request-destroyed");
++    return;
++  }
++  auto listener = listener_;
++  auto published = it->second.fields.Clone();
++  // The listener may respond synchronously or destroy the source.
++  listener.Run("CrackDialogs.requested", std::move(published));
++}
++
++bool NativeDialogBridge::Respond(const base::DictValue& params) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  const auto version = params.FindInt("version");
++  const auto* source = params.FindString("sourceID");
++  const auto* id = params.FindString("requestID");
++  const auto* response = params.FindString("response");
++  if (version != 1 || !source || *source != source_id_ || !id || !response)
++    return false;
++  auto it = pending_.find(*id);
++  if (it == pending_.end() ||
++      std::find(it->second.allowed_responses.begin(),
++                it->second.allowed_responses.end(), *response) ==
++          it->second.allowed_responses.end()) return false;
++  NativeDialogResponse result;
++  if (*response == "confirm") result = NativeDialogResponse::kConfirm;
++  else if (*response == "cancel") result = NativeDialogResponse::kCancel;
++  else if (*response == "never") result = NativeDialogResponse::kNever;
++  else return false;
++  auto completion = std::move(it->second.completion);
++  pending_.erase(it);
++  std::move(completion).Run(result);
++  return true;
++}
++
++void NativeDialogBridge::Cancel(const std::string& id,
++                                 const std::string& reason) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto it = pending_.find(id);
++  if (it == pending_.end()) return;
++  const std::string completed_id = id;
++  const std::string completed_reason = reason;
++  auto completion = std::move(it->second.completion);
++  pending_.erase(it);
++  auto weak = weak_factory_.GetWeakPtr();
++  std::move(completion).Run(NativeDialogResponse::kCancel);
++  if (!weak || !listener_) return;
++  base::DictValue event;
++  event.Set("version", 1);
++  event.Set("requestID", completed_id);
++  event.Set("sourceID", source_id_);
++  event.Set("reason", completed_reason);
++  auto listener = listener_;
++  listener.Run("CrackDialogs.cancelled", std::move(event));
++}
++
++void NativeDialogBridge::CancelAll(const std::string& reason) {
++  // Move the complete collection out first. Callbacks can destroy their owners
++  // or re-enter. No callback can find and consume any of these requests again.
++  auto pending = std::move(pending_);
++  pending_.clear();
++  auto listener = listener_;
++  const auto source = source_id_;
++  for (auto& [id, request] : pending) {
++    std::move(request.completion).Run(NativeDialogResponse::kCancel);
++    if (!listener) continue;
++    base::DictValue event;
++    event.Set("version", 1);
++    event.Set("requestID", id);
++    event.Set("sourceID", source);
++    event.Set("reason", reason);
++    listener.Run("CrackDialogs.cancelled", std::move(event));
++  }
++}
++
++void NativeDialogBridge::WebContentsDestroyed() {
++  auto weak = weak_factory_.GetWeakPtr();
++  CancelAll("source-destroyed");
++  if (!weak) return;
++  listener_.Reset();
++  subscribed_kinds_.clear();
++}
++
++}  // namespace crack
+diff --git a/chrome/browser/ui/crack_native_dialog_bridge.h b/chrome/browser/ui/crack_native_dialog_bridge.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/crack_native_dialog_bridge.h
+@@ -0,0 +1,73 @@
++// Crack's private browser-process UI transport. No public CEF ABI changes.
++#ifndef CHROME_BROWSER_UI_CRACK_NATIVE_DIALOG_BRIDGE_H_
++#define CHROME_BROWSER_UI_CRACK_NATIVE_DIALOG_BRIDGE_H_
++
++#include <map>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/weak_ptr.h"
++#include "base/values.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "ui/gfx/native_ui_types.h"
++
++class SkBitmap;
++namespace content { class BrowserContext; }
++
++namespace crack {
++
++// Wire values are deliberately independent of Chromium's result enums.
++enum class NativeDialogResponse { kConfirm, kCancel, kNever };
++
++bool NativeDialogsEnabled();
++void SetNativeDialogIcon(base::DictValue& fields, const SkBitmap& icon);
++
++class NativeDialogBridge final
++    : public content::WebContentsObserver,
++      public content::WebContentsUserData<NativeDialogBridge> {
++ public:
++  using Listener = base::RepeatingCallback<void(const std::string&,
++                                               base::DictValue)>;
++  using Completion = base::OnceCallback<void(NativeDialogResponse)>;
++
++  static NativeDialogBridge* GetOrCreate(content::WebContents* contents);
++  static NativeDialogBridge* FindForParentWindow(
++      content::BrowserContext* context, gfx::NativeWindow parent);
++  ~NativeDialogBridge() override;
++
++  // No caller is allowed to reinterpret an
++  // unrecognised response as consent. The callback is consumed before invoking
++  // it, so synchronous re-entry cannot complete a request twice.
++  void Subscribe(std::vector<std::string> kinds, Listener listener);
++  std::string Show(base::DictValue fields,
++                   std::vector<std::string> allowed_responses,
++                   Completion completion);
++  bool Respond(const base::DictValue& params);
++  void Cancel(const std::string& request_id, const std::string& reason);
++  const std::string& source_id() const { return source_id_; }
++  base::WeakPtr<NativeDialogBridge> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
++
++ private:
++  friend class content::WebContentsUserData<NativeDialogBridge>;
++  explicit NativeDialogBridge(content::WebContents* contents);
++  void Publish(const std::string& request_id);
++  void WebContentsDestroyed() override;
++  void CancelAll(const std::string& reason);
++
++  struct Pending {
++    base::DictValue fields;
++    std::vector<std::string> allowed_responses;
++    Completion completion;
++  };
++  const std::string source_id_;
++  std::vector<std::string> subscribed_kinds_;
++  Listener listener_;
++  std::map<std::string, Pending> pending_;
++  base::WeakPtrFactory<NativeDialogBridge> weak_factory_{this};
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++}  // namespace crack
++#endif  // CHROME_BROWSER_UI_CRACK_NATIVE_DIALOG_BRIDGE_H_
+diff --git a/chrome/browser/ui/extensions/BUILD.gn b/chrome/browser/ui/extensions/BUILD.gn
+--- a/chrome/browser/ui/extensions/BUILD.gn
++++ b/chrome/browser/ui/extensions/BUILD.gn
+@@ -317,6 +317,7 @@
+   if (!is_android) {
+     deps += [ "//chrome/browser/ui/views/frame:browser_view_header" ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("test_support") {
+diff --git a/chrome/browser/ui/extensions/extension_install_blocked_dialog.cc b/chrome/browser/ui/extensions/extension_install_blocked_dialog.cc
+--- a/chrome/browser/ui/extensions/extension_install_blocked_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_install_blocked_dialog.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -27,6 +28,11 @@
+     const gfx::ImageSkia& icon,
+     content::WebContents* web_contents,
+     base::OnceClosure done_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(done_callback).Run();  // Completion, no approval value.
++    return;
++  }
++
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+   ui::DialogModel::Builder dialog_builder;
+diff --git a/chrome/browser/ui/extensions/extension_install_friction_dialog.cc b/chrome/browser/ui/extensions/extension_install_friction_dialog.cc
+--- a/chrome/browser/ui/extensions/extension_install_friction_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_install_friction_dialog.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/extensions/extension_install_friction_dialog.h"
+ 
+ #include "base/functional/callback.h"
+@@ -112,6 +113,11 @@
+ void ShowExtensionInstallFrictionDialog(
+     content::WebContents* web_contents,
+     base::OnceCallback<void(bool)> callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(callback).Run(false);  // Explicitly decline.
++    return;
++  }
++
+   auto dialog_delegate_unique =
+       std::make_unique<ExtensionInstallFrictionDialogDelegate>(
+           web_contents, std::move(callback));
+diff --git a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
+--- a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
++++ b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/extensions/extension_install_ui_desktop.h"
+ 
+ #include <string>
+@@ -130,6 +131,12 @@
+     return;
+   }
+ 
++  // As in Arc, ordinary extensions do not create Chromium's success bubble.
++  // This happens after installation; it is not an installation consent result.
++  if (crack::NativeDialogsEnabled() && !extension->is_app()) {
++    return;
++  }
++
+   // Extensions aren't enabled by default in incognito so we confirm
+   // the install in a normal window.
+   Profile* current_profile = profile()->GetOriginalProfile();
+diff --git a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
+--- a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
++++ b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include <memory>
++
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
++#include "chrome/browser/profiles/profile.h"
++#include "base/strings/utf_string_conversions.h"
+ #include <string>
+ 
+ #include "base/functional/callback.h"
+@@ -51,6 +55,9 @@
+   // to the dialog after it's been closed, as well as preventing multiple
+   // reports of OnDialogClosed.
+   raw_ptr<ui::DialogModel> dialog_model_ = nullptr;
++  raw_ptr<Profile> native_profile_;
++  base::WeakPtr<crack::NativeDialogBridge> native_bridge_;
++  std::string native_request_id_;
+ 
+   // WeakPtrs because the associated dialog may outlive |this|, which is owned
+   // by the caller of extensions::ExtensionsUninstallDialog::Create().
+@@ -61,9 +68,14 @@
+     Profile* profile,
+     gfx::NativeWindow parent,
+     extensions::ExtensionUninstallDialog::Delegate* delegate)
+-    : extensions::ExtensionUninstallDialog(profile, parent, delegate) {}
++    : extensions::ExtensionUninstallDialog(profile, parent, delegate),
++      native_profile_(profile) {}
+ 
+ ExtensionUninstallDialogImpl::~ExtensionUninstallDialogImpl() {
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  if (native_bridge_ && !native_request_id_.empty()) {
++    native_bridge_->Cancel(native_request_id_, "request-destroyed");
++  }
+   if (dialog_model_) {
+     dialog_model_->host()->Close();
+   }
+@@ -71,6 +83,33 @@
+ }
+ 
+ void ExtensionUninstallDialogImpl::Show() {
++  if (crack::NativeDialogsEnabled()) {
++    auto* bridge = crack::NativeDialogBridge::FindForParentWindow(
++        native_profile_, parent());
++    if (!bridge) {
++      OnDialogClosed(CLOSE_ACTION_CANCELED);
++      return;
++    }
++    native_bridge_ = bridge->GetWeakPtr();
++    base::DictValue fields;
++    fields.Set("kind", "extension-uninstall");
++    fields.Set("extensionName", extension()->name());
++    fields.Set("title", base::UTF16ToUTF8(l10n_util::GetStringFUTF16(
++        IDS_EXTENSION_PROMPT_UNINSTALL_TITLE,
++        extensions::ui_util::GetFixupExtensionNameForUIDisplay(extension()->name()))));
++    fields.Set("primaryLabel", "Remove Extension");
++    fields.Set("cancelLabel", "Cancel");
++    // Arc's request has a Bool; it has no report-abuse action.
++    native_request_id_ = bridge->Show(std::move(fields), {"confirm", "cancel"},
++        base::BindOnce([](base::WeakPtr<ExtensionUninstallDialogImpl> dialog,
++                          crack::NativeDialogResponse response) {
++          if (!dialog) return;
++          dialog->native_request_id_.clear();
++          dialog->OnDialogClosed(response == crack::NativeDialogResponse::kConfirm
++              ? CLOSE_ACTION_UNINSTALL : CLOSE_ACTION_CANCELED);
++        }, weak_ptr_factory_.GetWeakPtr()));
++    return;
++  }
+   ui::DialogModel::Builder dialog_builder;
+   dialog_builder.SetInternalName("ExtensionUninstallDialog")
+       .SetTitle(l10n_util::GetStringFUTF16(
+@@ -128,6 +167,10 @@
+ }
+ 
+ void ExtensionUninstallDialogImpl::Close() {
++  if (!native_request_id_.empty()) {
++    if (native_bridge_) native_bridge_->Cancel(native_request_id_, "request-destroyed");
++    return;
++  }
+   DCHECK(dialog_model_);
+   dialog_model_->host()->Close();
+ }
+diff --git a/chrome/browser/ui/extensions/settings_overridden_dialog.cc b/chrome/browser/ui/extensions/settings_overridden_dialog.cc
+--- a/chrome/browser/ui/extensions/settings_overridden_dialog.cc
++++ b/chrome/browser/ui/extensions/settings_overridden_dialog.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/extensions/settings_overridden_dialog.h"
+ 
+ #include <memory>
+@@ -198,6 +199,8 @@
+ void ShowSettingsOverriddenDialog(
+     std::unique_ptr<SettingsOverriddenDialogController> controller,
+     gfx::NativeWindow parent) {
++  if (crack::NativeDialogsEnabled()) return;  // Destroy controller.
++
+   SettingsOverriddenDialogController::ShowParams show_params =
+       controller->GetShowParams();
+ 
+diff --git a/chrome/browser/ui/sad_tab_controller.cc b/chrome/browser/ui/sad_tab_controller.cc
+--- a/chrome/browser/ui/sad_tab_controller.cc
++++ b/chrome/browser/ui/sad_tab_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/sad_tab_controller.h"
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ 
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -126,5 +127,14 @@
+ // SadTab::Create implementation moved here.
+ std::unique_ptr<SadTab> SadTab::Create(content::WebContents* web_contents,
+                                        SadTabKind kind) {
++  if (crack::NativeDialogsEnabled()) {
++    class NullSadTab final : public SadTab {
++     public:
++      NullSadTab(content::WebContents* contents, SadTabKind kind)
++          : SadTab(contents, kind) {}
++      void ReinstallInWebView() override {}
++    };
++    return std::make_unique<NullSadTab>(web_contents, kind);
++  }
+   return std::make_unique<SadTabController>(web_contents, kind);
+ }
+diff --git a/chrome/browser/ui/sharing_hub/BUILD.gn b/chrome/browser/ui/sharing_hub/BUILD.gn
+--- a/chrome/browser/ui/sharing_hub/BUILD.gn
++++ b/chrome/browser/ui/sharing_hub/BUILD.gn
+@@ -79,6 +79,7 @@
+     ]
+   }
+   public_deps = [ "//chrome/browser:browser_public_dependencies" ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ if (is_win || is_mac || is_linux) {
+diff --git a/chrome/browser/ui/sharing_hub/sharing_hub_bubble_controller_desktop_impl.cc b/chrome/browser/ui/sharing_hub/sharing_hub_bubble_controller_desktop_impl.cc
+--- a/chrome/browser/ui/sharing_hub/sharing_hub_bubble_controller_desktop_impl.cc
++++ b/chrome/browser/ui/sharing_hub/sharing_hub_bubble_controller_desktop_impl.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/sharing_hub/sharing_hub_bubble_controller_desktop_impl.h"
+ 
+ #include "base/metrics/user_metrics.h"
+@@ -43,6 +44,8 @@
+ SharingHubBubbleController*
+ SharingHubBubbleController::CreateOrGetFromWebContents(
+     content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) return nullptr;  // No controller.
++
+   SharingHubBubbleControllerDesktopImpl::CreateForWebContents(web_contents);
+   SharingHubBubbleControllerDesktopImpl* controller =
+       SharingHubBubbleControllerDesktopImpl::FromWebContents(web_contents);
+diff --git a/chrome/browser/ui/views/BUILD.gn b/chrome/browser/ui/views/BUILD.gn
+--- a/chrome/browser/ui/views/BUILD.gn
++++ b/chrome/browser/ui/views/BUILD.gn
+@@ -170,6 +170,7 @@
+     "//ui/base",
+     "//ui/views",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("dotted_icon") {
+@@ -262,6 +263,7 @@
+     "//ui/base/mojom",
+     "//ui/views",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("color_provider_browser_helper") {
+@@ -627,6 +629,7 @@
+   if (is_mac) {
+     deps += [ "//chrome/browser/ui/cocoa" ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("sub_apps_permission_explanation") {
+@@ -1215,6 +1218,7 @@
+       "//components/user_manager",
+     ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("chrome_views_delegate") {
+@@ -1395,6 +1399,7 @@
+     "//ui/base",
+     "//ui/gfx",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("upgrade_notification_controller") {
+diff --git a/chrome/browser/ui/views/apps/app_info_dialog/BUILD.gn b/chrome/browser/ui/views/apps/app_info_dialog/BUILD.gn
+--- a/chrome/browser/ui/views/apps/app_info_dialog/BUILD.gn
++++ b/chrome/browser/ui/views/apps/app_info_dialog/BUILD.gn
+@@ -62,6 +62,7 @@
+       "//chromeos/ash/experiences/arc/intent_helper:arc_intent_helper_constants",
+     ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("unit_tests") {
+diff --git a/chrome/browser/ui/views/apps/app_info_dialog/app_info_dialog_container.cc b/chrome/browser/ui/views/apps/app_info_dialog/app_info_dialog_container.cc
+--- a/chrome/browser/ui/views/apps/app_info_dialog/app_info_dialog_container.cc
++++ b/chrome/browser/ui/views/apps/app_info_dialog/app_info_dialog_container.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/apps/app_info_dialog/app_info_dialog_container.h"
+ 
+ #include <utility>
+@@ -105,6 +106,12 @@
+                                Profile* profile,
+                                const extensions::Extension* app,
+                                base::OnceClosure close_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    // Completion only; this does not approve an install or launch.
++    if (close_callback) std::move(close_callback).Run();
++    return;
++  }
++
+   views::DialogDelegate* dialog =
+       new NativeDialogContainer(std::make_unique<AppInfoDialog>(profile, app),
+                                 kDialogSize, std::move(close_callback));
+diff --git a/chrome/browser/ui/views/autofill/BUILD.gn b/chrome/browser/ui/views/autofill/BUILD.gn
+--- a/chrome/browser/ui/views/autofill/BUILD.gn
++++ b/chrome/browser/ui/views/autofill/BUILD.gn
+@@ -197,6 +197,7 @@
+     "//ui/gfx",
+     "//ui/views",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("at_memory_promo_bubble_view") {
+diff --git a/chrome/browser/ui/views/autofill/autofill_field_promo_view_impl.cc b/chrome/browser/ui/views/autofill/autofill_field_promo_view_impl.cc
+--- a/chrome/browser/ui/views/autofill/autofill_field_promo_view_impl.cc
++++ b/chrome/browser/ui/views/autofill/autofill_field_promo_view_impl.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/autofill/autofill_field_promo_view_impl.h"
+ 
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -37,6 +38,8 @@
+     content::WebContents* web_contents,
+     const gfx::RectF& element_bounds,
+     const ui::ElementIdentifier& promo_element_identifier) {
++  if (crack::NativeDialogsEnabled()) return {};  // E22.
++
+   views::View* contents_web_view = GetContentsWebView(web_contents);
+   if (!contents_web_view) {
+     return nullptr;
+diff --git a/chrome/browser/ui/views/autofill/payments/BUILD.gn b/chrome/browser/ui/views/autofill/payments/BUILD.gn
+--- a/chrome/browser/ui/views/autofill/payments/BUILD.gn
++++ b/chrome/browser/ui/views/autofill/payments/BUILD.gn
+@@ -119,6 +119,7 @@
+     "//ui/color",
+     "//ui/gfx",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("autofill_progress_dialog_views") {
+@@ -343,6 +344,7 @@
+     "//ui/gfx/geometry",
+     "//url",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("save_and_fill_dialog") {
+diff --git a/chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.cc b/chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.cc
+--- a/chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.cc
++++ b/chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.h"
+ 
+ #include "base/memory/weak_ptr.h"
+@@ -123,6 +124,8 @@
+ base::WeakPtr<AutofillErrorDialogView> CreateAndShowAutofillErrorDialog(
+     AutofillErrorDialogController* controller,
+     content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) return {};  // No allocated view.
++
+   AutofillErrorDialogViewNativeViews* dialog_view =
+       new AutofillErrorDialogViewNativeViews(controller);
+   tabs::TabInterface* tab_interface =
+diff --git a/chrome/browser/ui/views/autofill/payments/card_unmask_prompt_views.cc b/chrome/browser/ui/views/autofill/payments/card_unmask_prompt_views.cc
+--- a/chrome/browser/ui/views/autofill/payments/card_unmask_prompt_views.cc
++++ b/chrome/browser/ui/views/autofill/payments/card_unmask_prompt_views.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/autofill/payments/card_unmask_prompt_views.h"
+ 
+ #include "base/functional/bind.h"
+@@ -478,6 +479,20 @@
+ CardUnmaskPromptView* CreateCardUnmaskPromptView(
+     CardUnmaskPromptController* controller,
+     content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) {
++    class NullCardUnmaskPrompt final : public CardUnmaskPromptView {
++     public:
++      void Show() override {}
++      void ControllerGone() override {}
++      void DisableAndWaitForVerification() override {}
++      void GotVerificationResult(const std::u16string&, bool) override {}
++    };
++    // N02 has no submission/verification action. See the raw-interface
++    // lifetime adaptation documented alongside this patch.
++    static auto* null_view = new NullCardUnmaskPrompt;
++    return null_view;
++  }
++
+   return new CardUnmaskPromptViews(controller, web_contents);
+ }
+ 
+diff --git a/chrome/browser/ui/views/bookmarks/BUILD.gn b/chrome/browser/ui/views/bookmarks/BUILD.gn
+--- a/chrome/browser/ui/views/bookmarks/BUILD.gn
++++ b/chrome/browser/ui/views/bookmarks/BUILD.gn
+@@ -152,6 +152,7 @@
+   ]
+ 
+   public_deps = [ "//chrome/browser:browser_public_dependencies" ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("test_support") {
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_account_storage_move_dialog.cc b/chrome/browser/ui/views/bookmarks/bookmark_account_storage_move_dialog.cc
+--- a/chrome/browser/ui/views/bookmarks/bookmark_account_storage_move_dialog.cc
++++ b/chrome/browser/ui/views/bookmarks/bookmark_account_storage_move_dialog.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/bookmarks/bookmark_account_storage_move_dialog.h"
+ 
+ #include <memory>
+@@ -270,6 +271,12 @@
+ void ShowBookmarkAccountStorageUploadDialog(BrowserWindowInterface* browser,
+                                             const bookmarks::BookmarkNode* node,
+                                             base::OnceClosure closed_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    // Closed notification only; do not move/upload the bookmark.
++    if (closed_callback) std::move(closed_callback).Run();
++    return;
++  }
++
+   bookmarks::BookmarkModel* model =
+       BookmarkModelFactory::GetForBrowserContext(browser->GetProfile());
+   const bookmarks::BookmarkPermanentNode* target = nullptr;
+diff --git a/chrome/browser/ui/views/browser_dialogs_views.cc b/chrome/browser/ui/views/browser_dialogs_views.cc
+--- a/chrome/browser/ui/views/browser_dialogs_views.cc
++++ b/chrome/browser/ui/views/browser_dialogs_views.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include <memory>
+ 
+ #include "build/build_config.h"
+@@ -31,6 +32,8 @@
+                           const EditDetails& details,
+                           Configuration configuration,
+                           OnSaveCallback on_save_callback) {
++  if (crack::NativeDialogsEnabled()) return;  // Destroy save callback.
++
+   auto editor = std::make_unique<BookmarkEditorView>(
+       profile, details, configuration, std::move(on_save_callback));
+   editor->Show(parent_window);
+@@ -38,6 +41,8 @@
+ }
+ 
+ void ChromeUsbDevicePermissionsPrompt::ShowDialog() {
++  if (crack::NativeDialogsEnabled()) return;  // No authorization callback.
++
+   ShowDialogViews();
+ }
+ 
+@@ -60,6 +65,8 @@
+ 
+ views::Widget* ShowBrowserModal(BrowserWindowInterface* browser,
+                                 std::unique_ptr<ui::DialogModel> dialog_model) {
++  if (crack::NativeDialogsEnabled()) return nullptr;  // Destroy model.
++
+   return constrained_window::ShowBrowserModal(
+       std::move(dialog_model), browser->GetWindow()->GetNativeWindow());
+ }
+diff --git a/chrome/browser/ui/views/chrome_web_dialog_view.cc b/chrome/browser/ui/views/chrome_web_dialog_view.cc
+--- a/chrome/browser/ui/views/chrome_web_dialog_view.cc
++++ b/chrome/browser/ui/views/chrome_web_dialog_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/chrome_web_dialog_view.h"
+ 
+ #include <memory>
+@@ -57,6 +58,11 @@
+     ui::WebDialogDelegate* delegate,
+     std::optional<views::Widget::InitParams> extra_params,
+     bool show) {
++  if (crack::NativeDialogsEnabled()) {
++    // Standalone WebDialog only; do not call the raw delegate.
++    return gfx::NativeWindow();
++  }
++
+   views::WebDialogView* view = nullptr;
+ #if BUILDFLAG(IS_CHROMEOS)
+   view = new ash::SystemWebDialogView(
+diff --git a/chrome/browser/ui/views/compose/BUILD.gn b/chrome/browser/ui/views/compose/BUILD.gn
+--- a/chrome/browser/ui/views/compose/BUILD.gn
++++ b/chrome/browser/ui/views/compose/BUILD.gn
+@@ -40,4 +40,5 @@
+     "//components/strings:components_strings",
+     "//content/public/browser",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+diff --git a/chrome/browser/ui/views/compose/chrome_compose_dialog_controller.cc b/chrome/browser/ui/views/compose/chrome_compose_dialog_controller.cc
+--- a/chrome/browser/ui/views/compose/chrome_compose_dialog_controller.cc
++++ b/chrome/browser/ui/views/compose/chrome_compose_dialog_controller.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/compose/chrome_compose_dialog_controller.h"
+ 
+ #include "base/functional/callback.h"
+@@ -23,6 +24,8 @@
+     content::WebContents& web_contents,
+     const gfx::RectF& element_bounds_in_screen,
+     compose::ComposeClient::FieldIdentifier field_ids) {
++  if (crack::NativeDialogsEnabled()) return nullptr;  // No controller.
++
+   // The Compose dialog is not anchored to any particular View. Pass the
+   // BrowserView so that it still knows about the Browser window, which is
+   // needed to access the correct ColorProvider for theming.
+diff --git a/chrome/browser/ui/views/confirm_bubble_views.cc b/chrome/browser/ui/views/confirm_bubble_views.cc
+--- a/chrome/browser/ui/views/confirm_bubble_views.cc
++++ b/chrome/browser/ui/views/confirm_bubble_views.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/confirm_bubble_views.h"
+ 
+ #include <utility>
+@@ -90,6 +91,8 @@
+                        gfx::NativeView anchor_view,
+                        const gfx::Point& origin,
+                        std::unique_ptr<ConfirmBubbleModel> model) {
++  if (crack::NativeDialogsEnabled()) return;  // Destroy model, no Accept.
++
+   constrained_window::CreateBrowserModalDialogViews(
+       new ConfirmBubbleViews(std::move(model)), window)
+       ->Show();
+diff --git a/chrome/browser/ui/views/extensions/BUILD.gn b/chrome/browser/ui/views/extensions/BUILD.gn
+--- a/chrome/browser/ui/views/extensions/BUILD.gn
++++ b/chrome/browser/ui/views/extensions/BUILD.gn
+@@ -770,6 +770,7 @@
+     "//ui/gfx/geometry",
+     "//ui/views",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("extensions_request_access_button") {
+diff --git a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+@@ -5,6 +5,11 @@
+ #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
+ 
+ #include <memory>
++
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
++#include "base/scoped_observation.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
+ #include <string>
+ #include <utility>
+ 
+@@ -82,11 +87,103 @@
+       rating, rating_count);
+ }
+ 
++// The callback owns this model until the private broker consumes it. Closing
++// the source, uninstalling the extension, or shutting down the registry cancels
++// exactly once. No Chromium Widget or synthetic install-click is involved.
++class NativeExtensionDialog final : public extensions::ExtensionRegistryObserver {
++ public:
++  NativeExtensionDialog(
++      std::unique_ptr<ExtensionInstallPromptShowParams> params,
++      ExtensionInstallPrompt::DoneCallback done,
++      std::unique_ptr<InstallPromptData> prompt,
++      crack::NativeDialogBridge* bridge)
++      : params_(std::move(params)), done_(std::move(done)),
++        prompt_(std::move(prompt)), bridge_(bridge->GetWeakPtr()) {
++    registry_.Observe(extensions::ExtensionRegistry::Get(params_->profile()));
++  }
++  void SetRequestID(std::string id) { request_id_ = std::move(id); }
++  void Complete(crack::NativeDialogResponse response) {
++    registry_.Reset();
++    const bool accepted = response == crack::NativeDialogResponse::kConfirm;
++    if (accepted) prompt_->OnDialogAccepted();
++    else prompt_->OnDialogCanceled();
++    std::move(done_).Run(ExtensionInstallPrompt::DoneCallbackPayload(
++        accepted ? ExtensionInstallPrompt::Result::ACCEPTED
++                 : ExtensionInstallPrompt::Result::USER_CANCELED));
++  }
++  void OnExtensionUninstalled(content::BrowserContext*,
++                              const extensions::Extension* extension,
++                              extensions::UninstallReason) override {
++    if (extension->id() == prompt_->extension()->id()) Cancel();
++  }
++  void OnShutdown(extensions::ExtensionRegistry*) override {
++    registry_.Reset();
++    Cancel();
++  }
++ private:
++  void Cancel() {
++    if (bridge_) bridge_->Cancel(request_id_, "request-destroyed");
++    // Cancellation may destroy this object. Do not access members afterward.
++  }
++  std::unique_ptr<ExtensionInstallPromptShowParams> params_;
++  ExtensionInstallPrompt::DoneCallback done_;
++  std::unique_ptr<InstallPromptData> prompt_;
++  base::WeakPtr<crack::NativeDialogBridge> bridge_;
++  std::string request_id_;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver> registry_{this};
++};
++
+ void ShowExtensionInstallDialogImpl(
+     std::unique_ptr<ExtensionInstallPromptShowParams> show_params,
+     ExtensionInstallPrompt::DoneCallback done_callback,
+     std::unique_ptr<InstallPromptData> prompt) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++
++  const bool install = prompt->type() == InstallPromptData::INSTALL_PROMPT;
++  const bool permissions = prompt->type() == InstallPromptData::RE_ENABLE_PROMPT ||
++      prompt->type() == InstallPromptData::PERMISSIONS_PROMPT;
++  // Parent approval, request/repair flows, and permission-withholding controls
++  // retain Chromium's UI: their additional actions are not an Arc Bool result.
++  if (crack::NativeDialogsEnabled() && (install || permissions) &&
++      prompt->extension() && !prompt->requires_parent_permission() &&
++      !prompt->ShouldWithheldPermissionsOnDialogAccept()) {
++    auto* contents = show_params->GetParentWebContents();
++    auto* bridge = contents
++        ? crack::NativeDialogBridge::GetOrCreate(contents)
++        : crack::NativeDialogBridge::FindForParentWindow(
++              show_params->profile(), show_params->GetParentWindow());
++    if (!bridge || show_params->WasParentDestroyed()) {
++      prompt->OnDialogCanceled();
++      std::move(done_callback).Run(ExtensionInstallPrompt::DoneCallbackPayload(
++          ExtensionInstallPrompt::Result::USER_CANCELED));
++      return;
++    }
++    base::DictValue fields;
++    fields.Set("kind", install ? "extension-install" : "extension-permissions");
++    fields.Set("extensionName", prompt->extension()->name());
++    fields.Set("title", base::UTF16ToUTF8(prompt->GetDialogTitle()));
++    fields.Set("primaryLabel", install ? "Add Extension" : "Allow");
++    fields.Set("cancelLabel", install ? "Cancel" : "Deny");
++    base::ListValue messages;
++    for (size_t i = 0; i < prompt->GetPermissionCount(); ++i) {
++      messages.Append(base::UTF16ToUTF8(prompt->GetPermission(i)));
++    }
++    // An empty permissions array is a present, valid list, not a missing list.
++    fields.Set("permissions", std::move(messages));
++    if (!prompt->icon().IsEmpty())
++      crack::SetNativeDialogIcon(fields, *prompt->icon().ToSkBitmap());
++    auto model = std::make_unique<NativeExtensionDialog>(
++        std::move(show_params), std::move(done_callback), std::move(prompt), bridge);
++    auto* model_ptr = model.get();
++    auto id = bridge->Show(std::move(fields), {"confirm", "cancel"},
++        base::BindOnce([](std::unique_ptr<NativeExtensionDialog> model,
++                          crack::NativeDialogResponse response) {
++          model->Complete(response);
++        }, std::move(model)));
++    model_ptr->SetRequestID(std::move(id));
++    return;
++  }
+ 
+   // If the dialog has to be parented to WebContents, force activate the
+   // contents. See crbug.com/40059470.
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ 
+ #include <stdint.h>
+@@ -25,6 +26,7 @@
+ #include "base/i18n/rtl.h"
+ #include "base/location.h"
+ #include "base/memory/raw_ptr.h"
++#include "ui/gfx/range/range.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -431,6 +433,46 @@
+ 
+ namespace {
+ 
++// Arc's factory returns an owned interface object, not an empty unique_ptr,
++// that holds only the controller and otherwise has empty/zero UI methods.
++class CrackNullFindBar final : public FindBar {
++ public:
++  CrackNullFindBar() = default;
++  ~CrackNullFindBar() override = default;
++
++  FindBarController* GetFindBarController() const override {
++    return controller_;
++  }
++  void SetFindBarController(FindBarController* controller) override {
++    controller_ = controller;
++  }
++  void Show(bool animate, bool focus) override {}
++  void Hide(bool animate) override {}
++  void SetFocusAndSelection() override {}
++  void ClearResults(const find_in_page::FindNotificationDetails&) override {}
++  void StopAnimation() override {}
++  void MoveWindowIfNecessary() override {}
++  void SetFindTextAndSelectedRange(const std::u16string&,
++                                   const gfx::Range&) override {}
++  std::u16string_view GetFindText() const override { return {}; }
++  gfx::Range GetSelectedRange() const override { return gfx::Range(0, 0); }
++  void UpdateUIForFindResult(const find_in_page::FindNotificationDetails&,
++                             const std::u16string&) override {}
++  void AudibleAlert() override {}
++  bool IsFindBarVisible() const override { return false; }
++  void RestoreSavedFocus() override {}
++  bool HasGlobalFindPasteboard() const override { return false; }
++  void UpdateFindBarForChangedWebContents() override {}
++  bool CanPopulateFromSelectedText() override { return false; }
++  const FindBarTesting* GetFindBarTesting() const override { return nullptr; }
++  bool HasFocus() const override { return false; }
++  void CloseOverlappingBubbles() override {}
++  views::Widget* GetHostWidget() override { return nullptr; }
++
++ private:
++  raw_ptr<FindBarController> controller_ = nullptr;
++};
++
+ // The visible height of the shadow above the tabs. Clicks in this area are
+ // treated as clicks to the frame, rather than clicks to the tab.
+ const int kTabShadowSize = 2;
+@@ -2884,6 +2926,8 @@
+ }
+ 
+ void BrowserView::ShowChromeLabs() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   CHECK(IsChromeLabsEnabled());
+   ChromeLabsCoordinator::From(browser_)->ShowOrHide();
+ }
+@@ -3158,6 +3202,8 @@
+ }
+ 
+ void BrowserView::ShowUpdateChromeDialog() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   UpdateRecommendedMessageBox::Show(GetNativeWindow());
+ }
+ 
+@@ -3168,12 +3214,16 @@
+     apps::IntentPickerBubbleType bubble_type,
+     const std::optional<url::Origin>& initiating_origin,
+     IntentPickerResponse callback) {
++  if (crack::NativeDialogsEnabled()) return;  // Destroy response callback.
++
+   toolbar_->ShowIntentPickerBubble(std::move(app_info), show_stay_in_chrome,
+                                    show_remember_selection, bubble_type,
+                                    initiating_origin, std::move(callback));
+ }
+ 
+ void BrowserView::ShowBookmarkBubble(const GURL& url, bool already_bookmarked) {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   toolbar_->ShowBookmarkBubble(url, already_bookmarked);
+ }
+ 
+@@ -3234,6 +3284,8 @@
+ }
+ 
+ DownloadBubbleUIController* BrowserView::GetDownloadBubbleUIController() {
++  if (crack::NativeDialogsEnabled()) return nullptr;  // No bubble owner.
++
+ #if !BUILDFLAG(IS_CHROMEOS)
+   if (!browser_) {
+     return nullptr;
+@@ -3271,6 +3323,8 @@
+ }
+ 
+ void BrowserView::ShowAppMenu() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   auto* control = ToolbarButtonProvider::From(browser_)->GetAppMenuControl();
+   if (!control) {
+     return;
+@@ -3499,6 +3553,8 @@
+ }
+ 
+ std::unique_ptr<FindBar> BrowserView::CreateFindBar() {
++  if (crack::NativeDialogsEnabled()) return std::make_unique<CrackNullFindBar>();
++
+   return std::make_unique<FindBarHost>(FindBarOwner::From(browser_.get()));
+ }
+ 
+@@ -4319,12 +4375,16 @@
+ }
+ 
+ void BrowserView::CreateTabSearchBubble() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   if (auto* tab_search_host = GetTabSearchBubbleHost()) {
+     tab_search_host->ShowTabSearchBubble(true);
+   }
+ }
+ 
+ void BrowserView::CloseTabSearchBubble() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   if (auto* tab_search_host = GetTabSearchBubbleHost()) {
+     tab_search_host->CloseTabSearchBubble();
+   }
+@@ -5961,6 +6021,8 @@
+ }
+ 
+ void BrowserView::ShowAvatarBubbleFromAvatarButton(bool is_source_accelerator) {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   // TODO(b/323362927): rename the function and equivalent shortcut ID name to
+   // be more precise -- about being the same as button being pressed instead of
+   // just showing the avatar bubble since the action can be modified within the
+@@ -5977,6 +6039,8 @@
+ }
+ 
+ void BrowserView::MaybeShowProfileSwitchIPH() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   if (!ShouldShowAvatarToolbarIPH()) {
+     return;
+   }
+@@ -5986,6 +6050,8 @@
+ }
+ 
+ void BrowserView::MaybeShowSupervisedUserProfileSignInIPH() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   if (!ShouldShowAvatarToolbarIPH()) {
+     return;
+@@ -6015,6 +6081,14 @@
+     base::OnceClosure failure_callback,
+     const SurveyBitsData& product_specific_bits_data,
+     const SurveyStringData& product_specific_string_data) {
++  if (crack::NativeDialogsEnabled()) {
++    // Arc runs the first closure and drops the second. In this exact
++    // Chromium API the first parameter is named success_callback; no survey
++    // view is constructed and no second/failure callback is synthesized.
++    if (success_callback) std::move(success_callback).Run();
++    return;
++  }
++
+   // Self deleting on close.
+   new HatsNextWebDialog(browser(), site_id, hats_histogram_name,
+                         hats_survey_ukm_id, std::move(success_callback),
+@@ -6023,6 +6097,8 @@
+ }
+ 
+ void BrowserView::ShowIncognitoClearBrowsingDataDialog() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   CHECK(ToolbarButtonProvider::From(browser_));
+   IncognitoClearBrowsingDataDialogCoordinator::From(browser())->Show(
+       IncognitoClearBrowsingDataDialogInterface::Type::kDefaultBubble,
+@@ -6032,6 +6108,8 @@
+ }
+ 
+ void BrowserView::ShowIncognitoHistoryDisclaimerDialog() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   CHECK(ToolbarButtonProvider::From(browser_));
+   IncognitoClearBrowsingDataDialogCoordinator::From(browser())->Show(
+       IncognitoClearBrowsingDataDialogInterface::Type::kHistoryDisclaimerBubble,
+@@ -6076,6 +6154,8 @@
+ }
+ 
+ void BrowserView::ShowCaretBrowsingDialog() {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   CaretBrowsingDialogDelegate::Show(GetNativeWindow(),
+                                     GetProfile()->GetPrefs());
+ }
+diff --git a/chrome/browser/ui/views/global_error_bubble_view.cc b/chrome/browser/ui/views/global_error_bubble_view.cc
+--- a/chrome/browser/ui/views/global_error_bubble_view.cc
++++ b/chrome/browser/ui/views/global_error_bubble_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/global_error_bubble_view.h"
+ 
+ #include <stddef.h>
+@@ -40,6 +41,17 @@
+ GlobalErrorBubbleViewBase* GlobalErrorBubbleViewBase::ShowStandardBubbleView(
+     BrowserWindowInterface* browser,
+     const base::WeakPtr<GlobalErrorWithStandardBubble>& error) {
++  if (crack::NativeDialogsEnabled()) {
++    class NullGlobalErrorBubble final : public GlobalErrorBubbleViewBase {
++     public:
++      void CloseBubbleView() override {}
++    };
++    // Raw self-owned UI interface: one stateless process-lifetime instance
++    // avoids allocating an immortal object for every suppressed prompt.
++    static auto* null_view = new NullGlobalErrorBubble;
++    return null_view;
++  }
++
+   auto* browser_elements = BrowserElementsViews::From(browser);
+   views::View* anchor_view =
+       browser_elements
+diff --git a/chrome/browser/ui/views/media_router/BUILD.gn b/chrome/browser/ui/views/media_router/BUILD.gn
+--- a/chrome/browser/ui/views/media_router/BUILD.gn
++++ b/chrome/browser/ui/views/media_router/BUILD.gn
+@@ -115,6 +115,7 @@
+   if (is_mac) {
+     deps += [ "//chrome/browser:global_keyboard_shortcuts_mac" ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("unit_tests") {
+diff --git a/chrome/browser/ui/views/media_router/presentation_receiver_window_factory.cc b/chrome/browser/ui/views/media_router/presentation_receiver_window_factory.cc
+--- a/chrome/browser/ui/views/media_router/presentation_receiver_window_factory.cc
++++ b/chrome/browser/ui/views/media_router/presentation_receiver_window_factory.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include <memory>
+ 
+ #include "base/check.h"
+@@ -16,6 +17,8 @@
+ PresentationReceiverWindow* PresentationReceiverWindow::Create(
+     PresentationReceiverWindowDelegate* delegate,
+     const gfx::Rect& bounds) {
++  if (crack::NativeDialogsEnabled()) return nullptr;  // No receiver UI.
++
+   DCHECK(delegate);
+   DCHECK(delegate->web_contents());
+   auto* frame = new PresentationReceiverWindowFrame(Profile::FromBrowserContext(
+diff --git a/chrome/browser/ui/views/message_box_dialog.cc b/chrome/browser/ui/views/message_box_dialog.cc
+--- a/chrome/browser/ui/views/message_box_dialog.cc
++++ b/chrome/browser/ui/views/message_box_dialog.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/message_box_dialog.h"
+ 
+ #include <utility>
+@@ -350,6 +351,11 @@
+     const std::u16string& title,
+     const std::u16string& message,
+     base::OnceCallback<void(MessageBoxResult)> callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(callback).Run(MESSAGE_BOX_RESULT_NO);  // Never Yes/OK.
++    return;
++  }
++
+   MessageBoxDialog::Show(
+       parent, title, message, chrome::MESSAGE_BOX_TYPE_WARNING,
+       /*yes_text=*/std::u16string(),
+@@ -360,6 +366,8 @@
+ MessageBoxResult ShowWarningMessageBoxSync(gfx::NativeWindow parent,
+                                            const std::u16string& title,
+                                            const std::u16string& message) {
++  if (crack::NativeDialogsEnabled()) return MESSAGE_BOX_RESULT_NO;  // E28.
++
+   return MessageBoxDialog::Show(parent, title, message,
+                                 chrome::MESSAGE_BOX_TYPE_WARNING,
+                                 /*yes_text=*/std::u16string(),
+@@ -388,6 +396,8 @@
+ MessageBoxResult ShowQuestionMessageBoxSync(gfx::NativeWindow parent,
+                                             const std::u16string& title,
+                                             const std::u16string& message) {
++  if (crack::NativeDialogsEnabled()) return MESSAGE_BOX_RESULT_NO;  // E28.
++
+   return MessageBoxDialog::Show(
+       parent, title, message, chrome::MESSAGE_BOX_TYPE_QUESTION,
+       std::u16string(), std::u16string(), std::u16string());
+@@ -398,6 +408,11 @@
+     const std::u16string& title,
+     const std::u16string& message,
+     base::OnceCallback<void(MessageBoxResult)> callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(callback).Run(MESSAGE_BOX_RESULT_NO);  // Never Yes/OK.
++    return;
++  }
++
+   MessageBoxDialog::Show(parent, title, message,
+                          chrome::MESSAGE_BOX_TYPE_QUESTION, std::u16string(),
+                          std::u16string(), std::u16string(),
+diff --git a/chrome/browser/ui/views/page_info/BUILD.gn b/chrome/browser/ui/views/page_info/BUILD.gn
+--- a/chrome/browser/ui/views/page_info/BUILD.gn
++++ b/chrome/browser/ui/views/page_info/BUILD.gn
+@@ -130,6 +130,7 @@
+       "//components/safe_browsing/core/browser:suspicious_site_warning_allowlist",
+     ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("unit_tests") {
+diff --git a/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc b/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc
+--- a/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc
++++ b/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/page_info/suspicious_site_bubble_view.h"
+ 
+ #include <memory>
+@@ -347,6 +348,8 @@
+ 
+ namespace safe_browsing {
+ void ShowSuspiciousSiteBubble(content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) return;  // Exact no-action entry.
++
+   ::ShowSuspiciousSiteBubble(web_contents);
+ }
+ }  // namespace safe_browsing
+diff --git a/chrome/browser/ui/views/passwords/BUILD.gn b/chrome/browser/ui/views/passwords/BUILD.gn
+--- a/chrome/browser/ui/views/passwords/BUILD.gn
++++ b/chrome/browser/ui/views/passwords/BUILD.gn
+@@ -143,6 +143,7 @@
+     sources += [ "password_relaunch_chrome_view.cc" ]
+     deps += [ "//components/os_crypt/common" ]
+   }
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("test_support") {
+diff --git a/chrome/browser/ui/views/passwords/account_chooser_dialog_view.cc b/chrome/browser/ui/views/passwords/account_chooser_dialog_view.cc
+--- a/chrome/browser/ui/views/passwords/account_chooser_dialog_view.cc
++++ b/chrome/browser/ui/views/passwords/account_chooser_dialog_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/passwords/account_chooser_dialog_view.h"
+ 
+ #include <algorithm>
+@@ -170,6 +171,15 @@
+ std::unique_ptr<AccountChooserPrompt> CreateAccountChooserPromptView(
+     CredentialManagerDialogController* controller,
+     content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) {
++    class NullPrompt final : public AccountChooserPrompt {
++     public:
++      void ShowAccountChooser() override {}
++      void ControllerGone() override {}
++    };
++    return std::make_unique<NullPrompt>();
++  }
++
+   if (base::FeatureList::IsEnabled(
+           password_manager::features::kCredentialManagementUnifiedUi)) {
+     return std::make_unique<PasswordCombinedSelectorView>(controller,
+diff --git a/chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.cc b/chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.cc
+--- a/chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.cc
++++ b/chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.h"
+ 
+ #include <memory>
+@@ -102,6 +103,15 @@
+ std::unique_ptr<AutoSigninFirstRunPrompt> CreateAutoSigninPromptView(
+     CredentialManagerDialogController* controller,
+     content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) {
++    class NullPrompt final : public AutoSigninFirstRunPrompt {
++     public:
++      void ShowAutoSigninPrompt() override {}
++      void ControllerGone() override {}
++    };
++    return std::make_unique<NullPrompt>();
++  }
++
+   return std::make_unique<AutoSigninFirstRunDialogView>(controller,
+                                                         web_contents);
+ }
+diff --git a/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc b/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
+--- a/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
++++ b/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/passwords/credential_leak_dialog_view.h"
+ 
+ #include <memory>
+@@ -221,5 +222,14 @@
+ std::unique_ptr<CredentialLeakPrompt> CreateCredentialLeakPromptView(
+     CredentialLeakDialogController* controller,
+     content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) {
++    class NullPrompt final : public CredentialLeakPrompt {
++     public:
++      void ShowCredentialLeakPrompt() override {}
++      views::Widget* GetWidgetForTesting() override { return nullptr; }
++    };
++    return std::make_unique<NullPrompt>();
++  }
++
+   return std::make_unique<CredentialLeakPromptImpl>(controller, web_contents);
+ }
+diff --git a/chrome/browser/ui/views/passwords/password_cross_domain_confirmation_popup_view_views.cc b/chrome/browser/ui/views/passwords/password_cross_domain_confirmation_popup_view_views.cc
+--- a/chrome/browser/ui/views/passwords/password_cross_domain_confirmation_popup_view_views.cc
++++ b/chrome/browser/ui/views/passwords/password_cross_domain_confirmation_popup_view_views.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/passwords/password_cross_domain_confirmation_popup_view_views.h"
+ 
+ #include <memory>
+@@ -179,6 +180,11 @@
+     const std::u16string& password_hostname,
+     base::OnceClosure confirmation_callback,
+     base::OnceClosure cancel_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    // Destroy both closures; neither confirm fill nor synthesize cancel.
++    return {};
++  }
++
+   auto* view = new PasswordCrossDomainConfirmationPopupViewViews(
+       controller, /*parent_widget=*/
+       views::Widget::GetTopLevelWidgetForNativeView(
+diff --git a/chrome/browser/ui/views/policy/BUILD.gn b/chrome/browser/ui/views/policy/BUILD.gn
+--- a/chrome/browser/ui/views/policy/BUILD.gn
++++ b/chrome/browser/ui/views/policy/BUILD.gn
+@@ -53,5 +53,6 @@
+       "//ui/gfx",
+       "//ui/gfx/geometry",
+     ]
+-  }
++    deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
++}
+diff --git a/chrome/browser/ui/views/policy/idle_dialog_view.cc b/chrome/browser/ui/views/policy/idle_dialog_view.cc
+--- a/chrome/browser/ui/views/policy/idle_dialog_view.cc
++++ b/chrome/browser/ui/views/policy/idle_dialog_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/policy/idle_dialog_view.h"
+ 
+ #include <algorithm>
+@@ -55,6 +56,8 @@
+     base::TimeDelta idle_threshold,
+     IdleDialog::ActionSet actions,
+     base::OnceClosure on_close_by_user) {
++  if (crack::NativeDialogsEnabled()) return {};  // Destroy closure.
++
+   return policy::IdleDialogView::Show(bwi, dialog_duration, idle_threshold,
+                                       actions, std::move(on_close_by_user));
+ }
+diff --git a/chrome/browser/ui/views/profiles/BUILD.gn b/chrome/browser/ui/views/profiles/BUILD.gn
+--- a/chrome/browser/ui/views/profiles/BUILD.gn
++++ b/chrome/browser/ui/views/profiles/BUILD.gn
+@@ -230,7 +230,8 @@
+     if (enable_dice_support) {
+       deps += [ "//chrome/browser/ui/webui/signin/signout_confirmation" ]
+     }
+-  }
++    deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
++}
+ }
+ 
+ if (toolkit_views) {
+@@ -580,7 +581,8 @@
+     if (is_linux) {
+       deps += [ "//chrome/browser:shell_integration_linux" ]
+     }
+-  }
++    deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
++}
+ 
+   # ProfilePickerView and the flow controllers this helper drives are only
+   # compiled into //chrome/browser/ui on Windows, Mac and Linux, so the helper
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/profiles/profile_picker_view.h"
+ 
+ #include <algorithm>
+@@ -161,6 +162,8 @@
+ 
+ // static
+ void ProfilePicker::Show(Params&& params) {
++  if (crack::NativeDialogsEnabled()) return;  // E27.
++
+   // Re-open with new params if necessary.
+   if (g_profile_picker_view && g_profile_picker_view->MaybeReopen(params)) {
+     return;
+@@ -183,6 +186,11 @@
+ void ProfilePicker::SwitchToSignIn(
+     ProfilePicker::ProfileInfo profile_info,
+     base::OnceCallback<void(bool)> switch_finished_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(switch_finished_callback).Run(false);  // E27; Reauth error callback is destroyed.
++    return;
++  }
++
+   if (g_profile_picker_view) {
+     g_profile_picker_view->SwitchToSignIn(
+         std::move(profile_info),
+@@ -195,6 +203,11 @@
+     Profile* profile,
+     base::OnceCallback<void(bool)> switch_finished_callback,
+     base::OnceCallback<void(const ForceSigninUIError&)> on_error_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(switch_finished_callback).Run(false);  // E27; Reauth error callback is destroyed.
++    return;
++  }
++
+   if (g_profile_picker_view) {
+     g_profile_picker_view->SwitchToReauth(
+         profile,
+@@ -206,6 +219,8 @@
+ // static
+ void ProfilePicker::SwitchToSignedOutPostIdentityFlow(
+     std::optional<SkColor> profile_color) {
++  if (crack::NativeDialogsEnabled()) return;  // E27.
++
+   if (g_profile_picker_view) {
+     g_profile_picker_view->SwitchToSignedOutPostIdentityFlow(profile_color);
+   }
+@@ -216,6 +231,11 @@
+     const base::FilePath& profile_path,
+     ProfilePickingArgs args,
+     base::OnceCallback<void(bool)> pick_profile_complete_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(pick_profile_complete_callback).Run(false);  // E27; Reauth error callback is destroyed.
++    return;
++  }
++
+   if (g_profile_picker_view) {
+     g_profile_picker_view->flow_controller_->PickProfile(
+         profile_path, args, std::move(pick_profile_complete_callback));
+@@ -224,6 +244,8 @@
+ 
+ // static
+ void ProfilePicker::CancelSignInFlow() {
++  if (crack::NativeDialogsEnabled()) return;  // E27.
++
+   if (g_profile_picker_view) {
+     g_profile_picker_view->flow_controller_.get()->CancelSigninFlow();
+   }
+@@ -236,6 +258,8 @@
+ 
+ // static
+ void ProfilePicker::Hide() {
++  if (crack::NativeDialogsEnabled()) return;  // E27.
++
+   if (g_profile_picker_view) {
+     g_profile_picker_view->Clear();
+   }
+diff --git a/chrome/browser/ui/views/profiles/signin_view_controller_delegate_views.cc b/chrome/browser/ui/views/profiles/signin_view_controller_delegate_views.cc
+--- a/chrome/browser/ui/views/profiles/signin_view_controller_delegate_views.cc
++++ b/chrome/browser/ui/views/profiles/signin_view_controller_delegate_views.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/profiles/signin_view_controller_delegate_views.h"
+ 
+ #include "base/feature_list.h"
+@@ -70,6 +71,29 @@
+ 
+ namespace {
+ 
++// N06: a per-request interface object, with no WebContents or decision action.
++// Unlike Arc's empty Close method, CEF's SigninModalDialogImpl requires close
++// notification before its owner can reset. Keep that ownership adaptation here.
++class CrackNullSigninViewControllerDelegate final
++    : public SigninViewControllerDelegate {
++ public:
++  CrackNullSigninViewControllerDelegate() = default;
++  ~CrackNullSigninViewControllerDelegate() override = default;
++
++  void CloseModalSignin() override {
++    if (closing_) return;
++    closing_ = true;
++    NotifyModalDialogClosed();
++    delete this;
++  }
++  void ResizeNativeView(int height) override {}
++  content::WebContents* GetWebContents() override { return nullptr; }
++  void SetWebContents(content::WebContents* web_contents) override {}
++
++ private:
++  bool closing_ = false;
++};
++
+ const int kModalDialogWidth = 448;
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ const int kManagedUserNoticeConfirmationDialogWidth = 780;
+@@ -590,6 +614,11 @@
+     BrowserWindowInterface* browser,
+     SyncConfirmationStyle style,
+     bool is_sync_promo) {
++  if (crack::NativeDialogsEnabled()) {
++    // Do not run a consent/decision callback; parameters die on return.
++    return new CrackNullSigninViewControllerDelegate;
++  }
++
+   return new SigninViewControllerDelegateViews(
+       SigninViewControllerDelegateViews::CreateSyncConfirmationWebView(
+           browser, style, is_sync_promo),
+@@ -621,6 +650,11 @@
+ SigninViewControllerDelegate*
+ SigninViewControllerDelegate::CreateSigninErrorDelegate(
+     BrowserWindowInterface* browser) {
++  if (crack::NativeDialogsEnabled()) {
++    // Do not run a consent/decision callback; parameters die on return.
++    return new CrackNullSigninViewControllerDelegate;
++  }
++
+   return new SigninViewControllerDelegateViews(
+       SigninViewControllerDelegateViews::CreateSigninErrorWebView(browser),
+       browser, ui::mojom::ModalType::kWindow, true, false,
+@@ -635,6 +669,11 @@
+     bool is_local_profile_creation,
+     bool show_profile_switch_iph,
+     bool show_supervised_user_iph) {
++  if (crack::NativeDialogsEnabled()) {
++    // Do not run a consent/decision callback; parameters die on return.
++    return new CrackNullSigninViewControllerDelegate;
++  }
++
+   return new SigninViewControllerDelegateViews(
+       SigninViewControllerDelegateViews::CreateProfileCustomizationWebView(
+           browser, is_local_profile_creation, show_profile_switch_iph,
+@@ -650,6 +689,11 @@
+     ChromeSignoutConfirmationPromptVariant variant,
+     size_t unsynced_data_count,
+     SignoutConfirmationCallback callback) {
++  if (crack::NativeDialogsEnabled()) {
++    // Do not run a consent/decision callback; parameters die on return.
++    return new CrackNullSigninViewControllerDelegate;
++  }
++
+   // Don't have the native view animate resizes since the dialog contains WebUI
+   // elements that animate on resize.
+   return new SigninViewControllerDelegateViews(
+diff --git a/chrome/browser/ui/views/safe_browsing/BUILD.gn b/chrome/browser/ui/views/safe_browsing/BUILD.gn
+--- a/chrome/browser/ui/views/safe_browsing/BUILD.gn
++++ b/chrome/browser/ui/views/safe_browsing/BUILD.gn
+@@ -54,6 +54,7 @@
+     "//ui/base/mojom",
+     "//ui/gfx",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("browser_tests") {
+diff --git a/chrome/browser/ui/views/safe_browsing/tailored_security_unconsented_modal.cc b/chrome/browser/ui/views/safe_browsing/tailored_security_unconsented_modal.cc
+--- a/chrome/browser/ui/views/safe_browsing/tailored_security_unconsented_modal.cc
++++ b/chrome/browser/ui/views/safe_browsing/tailored_security_unconsented_modal.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/safe_browsing/tailored_security_unconsented_modal.h"
+ 
+ #include "base/metrics/histogram_functions.h"
+@@ -92,6 +93,8 @@
+ /*static*/
+ void TailoredSecurityUnconsentedModal::ShowForWebContents(
+     content::WebContents* web_contents) {
++  if (crack::NativeDialogsEnabled()) return;  // No modal/outcome action.
++
+   constrained_window::ShowWebModalDialogViews(
+       new TailoredSecurityUnconsentedModal(web_contents), web_contents);
+ }
+diff --git a/chrome/browser/ui/views/web_apps/BUILD.gn b/chrome/browser/ui/views/web_apps/BUILD.gn
+--- a/chrome/browser/ui/views/web_apps/BUILD.gn
++++ b/chrome/browser/ui/views/web_apps/BUILD.gn
+@@ -187,6 +187,7 @@
+     "//ui/gfx",
+     "//url",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ if (is_chromeos) {
+diff --git a/chrome/browser/ui/views/web_apps/file_handler_launch_dialog_view.cc b/chrome/browser/ui/views/web_apps/file_handler_launch_dialog_view.cc
+--- a/chrome/browser/ui/views/web_apps/file_handler_launch_dialog_view.cc
++++ b/chrome/browser/ui/views/web_apps/file_handler_launch_dialog_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/web_apps/file_handler_launch_dialog_view.h"
+ 
+ #include <algorithm>
+@@ -176,6 +177,11 @@
+                                 Profile* profile,
+                                 const webapps::AppId& app_id,
+                                 WebAppLaunchAcceptanceCallback close_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(close_callback).Run(false, false);  // Decline, do not remember.
++    return;
++  }
++
+   auto view = std::make_unique<web_app::FileHandlerLaunchDialogView>(
+       file_paths, profile, app_id, std::move(close_callback));
+   view->Init();
+diff --git a/chrome/browser/ui/views/web_apps/protocol_handler_launch_dialog_view.cc b/chrome/browser/ui/views/web_apps/protocol_handler_launch_dialog_view.cc
+--- a/chrome/browser/ui/views/web_apps/protocol_handler_launch_dialog_view.cc
++++ b/chrome/browser/ui/views/web_apps/protocol_handler_launch_dialog_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "chrome/browser/ui/views/web_apps/protocol_handler_launch_dialog_view.h"
+ 
+ #include <memory>
+@@ -76,6 +77,11 @@
+     Profile* profile,
+     const webapps::AppId& app_id,
+     WebAppLaunchAcceptanceCallback close_callback) {
++  if (crack::NativeDialogsEnabled()) {
++    std::move(close_callback).Run(false, false);  // Decline, do not remember.
++    return;
++  }
++
+   auto view = std::make_unique<web_app::ProtocolHandlerLaunchDialogView>(
+       url, profile, app_id, std::move(close_callback));
+   view->Init();
+diff --git a/chrome/browser/ui/window_name_prompt/BUILD.gn b/chrome/browser/ui/window_name_prompt/BUILD.gn
+--- a/chrome/browser/ui/window_name_prompt/BUILD.gn
++++ b/chrome/browser/ui/window_name_prompt/BUILD.gn
+@@ -15,6 +15,7 @@
+     "//chrome/browser/ui/window_metadata",
+     "//ui/base/interaction",
+   ]
++  deps += [ "//chrome/browser/ui:crack_native_dialog_bridge" ]
+ }
+ 
+ source_set("browser_tests") {
+diff --git a/chrome/browser/ui/window_name_prompt/window_name_prompt.cc b/chrome/browser/ui/window_name_prompt/window_name_prompt.cc
+--- a/chrome/browser/ui/window_name_prompt/window_name_prompt.cc
++++ b/chrome/browser/ui/window_name_prompt/window_name_prompt.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -57,6 +58,8 @@
+ }  // namespace
+ 
+ void ShowWindowNamePrompt(BrowserWindowInterface* browser) {
++  if (crack::NativeDialogsEnabled()) return;  // No naming action.
++
+   base::RecordAction(base::UserMetricsAction("WindowNaming_DialogShown"));
+ 
+   ShowBrowserModal(browser, CreateWindowNamePromptDialogModel(browser));

@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "pane-host.patch",
+  "patch_sha256": "9b96ac631746dfbea3ade2312b641c9f02bdfad91d1fdc75ea081ded1f1d1e1b",
+  "files": [
+    {
+      "path": "cef/libcef/browser/chrome/chrome_web_contents_view_delegate_cef_mac.mm",
+      "before": "49057bd027763281ca4de92965fc2beb23f2bd8a945091018314ebb43627bb5d",
+      "after": "4c3614e095bf68c8b5ddc3bcdbb1e4a8259941368eb61c71a1d25727a65fd23e"
+    },
+    {
+      "path": "cef/libcef/browser/chrome/crack_pane_host_mac.mm",
+      "before": null,
+      "after": "20960856ef47061448cffd3e1832a9a7eb8efa7d7fcd9419d5fd3da7e1aa7ad4"
+    },
+    {
+      "path": "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm",
+      "before": "9cf334170f7df7622636619f2f411078495fabc9c894bea3fda7b38bff503661",
+      "after": "a9591090afa436d9e83c038f535913287a6cb8f2f057f124c2d65215384da9ab"
+    },
+    {
+      "path": "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm",
+      "before": "b9a0e37745765bf69f8647a9c61a0ff607eda14fa9304ae8242aac628af72631",
+      "after": "0f1bdf2c2bc7f2d49d8887052299c84e9e7afd7eeeb7ed185785f66186996a03"
+    },
+    {
+      "path": "chrome/browser/ui/views/external_protocol_dialog.cc",
+      "before": "43b1ad4d5dc056c2cba30fe59b8f6cbd435329960ae8d9342a699f3fc24f6d64",
+      "after": "4af10a18ad3031770dc2ee9f3afd8a719e97291400544dcbaa1a5d73639ce6b4"
+    },
+    {
+      "path": "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc",
+      "before": "593fe34d70a8c98ee00578d128aa21656b53b2812aff1cdddb5fe39d396a693b",
+      "after": "0652b61b2c7f32bbd9740a2c394e0e5866aae4b7e6a0e51ff447b98f4398bd27"
+    },
+    {
+      "path": "chrome/browser/webauthn/chrome_authenticator_request_delegate.cc",
+      "before": "9adc8fe0032af599fc950ad2e963801a3a3a096f789b95e547408ce1f81363ce",
+      "after": "4687023a29e3252e2d7fdc16b3e337a8bacc041164540066dc02a08de7f9c1b4"
+    },
+    {
+      "path": "components/constrained_window/constrained_window_views.cc",
+      "before": "9dd2833dc58acdc04240a22d8be839d51d3f3b70704ae131d56614a06200cada",
+      "after": "0537dc705b1d0c98040b4a0c5e5d3a3024231cd42687ef18736060b81feec636"
+    },
+    {
+      "path": "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h",
+      "before": "eaed47e0256a8643d44bd2aee48b4d7f4f064b373f935e1d9934eb2b5a67dbab",
+      "after": "e4b2ea89552403861332a3f6d8b358eeca4d00b9fa9b124f0b14c5c0fe77db03"
+    },
+    {
+      "path": "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
+      "before": "9e76784cbd5573edfb69a7a06e94ae91550c1126e166ee373b4dbab65c06d449",
+      "after": "7db45a04fa236bc5b768be1fd0e0ec6133ce301b9c2e4cae83bcc0c9c9d45ac6"
+    },
+    {
+      "path": "components/web_modal/modal_dialog_host.h",
+      "before": "5ccae5703d9d438b089ab463bc65204a63cc74ffe268f44cc1b97485fcb651fd",
+      "after": "917f5a8d4313d5c38e653276ce62f816c03d75e417df2f067629bc5f0abc9c9f"
+    },
+    {
+      "path": "components/web_modal/web_contents_modal_dialog_manager.cc",
+      "before": "3ffa32d5e2f2e8fc378a11a7c919bca3025c7956c64ff9e56ef6cf320e62eb46",
+      "after": "630a47dd184af6c2ee3c3097034b556280d742ba5efbda5efa63c3f685c3b697"
+    },
+    {
+      "path": "components/web_modal/web_contents_modal_dialog_manager.h",
+      "before": "b529d341a351575b71fbe8ac5bc0f21cc81d764c32f29961adc085c595a4ef23",
+      "after": "75ea9d79540daf41bd802160327caf2f4a29ebdd097600d096c5f1102d1b108b"
+    },
+    {
+      "path": "content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.h",
+      "before": "68444f61682eac771f6e2e3320e5c7a5489957bccbe2ed98e68812b6652027cf",
+      "after": "e40f815e0c67b0df12db26623b3af2ebe1716e56a6ae6434cb2890ef2da864be"
+    },
+    {
+      "path": "content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.mm",
+      "before": "0254288cebdcf2852d9a0afbf25d891e465556787d171b1c5e47f043acb9bc86",
+      "after": "7186a9815426245fc678c1740f7d65eb5486ff49c231ce07c6a33cd3a132b06f"
+    },
+    {
+      "path": "content/browser/renderer_host/render_widget_host_view_mac.mm",
+      "before": "17b9ac1271936dc3dcc2840544c556edf680cd5c54642115c5c8c24fd6b650df",
+      "after": "0c86faef5e1a5ee2fe5df892cfce9722b7eb197d6ffe3d0994a8682a2a7dbf01"
+    },
+    {
+      "path": "ui/accelerated_widget_mac/display_ca_layer_tree.mm",
+      "before": "b832dabca009e9aea0063a3e03c492b961532cd2b00debd8a2bd128f44d8f218",
+      "after": "b87736147d7a275ee4c5608039b09d5f6d2ac229a10401d68af163d6e3d1a438"
+    },
+    {
+      "path": "ui/views/controls/menu/menu_controller_cocoa_delegate_params.cc",
+      "before": "98fe0685c5793574289f62d21b44978ff526a3c40e8c4895bab19c929e7aa2f7",
+      "after": "f2db56446e6b850489fe25c8697d7a54255e63efd06a797aa0320c1136504159"
+    },
+    {
+      "path": "ui/views/controls/webview/webview.cc",
+      "before": "5236486805b613c204096b1f491f493077c0ce711b5576e467643cb463185acd",
+      "after": "a9a99af345094c9b46a0595b2890e38cde0e6baf84529973ac41f9591dcaef2e"
+    },
+    {
+      "path": "ui/views/controls/webview/webview.h",
+      "before": "35d24fabfbe69ebeeddb0e1e53d1595da64a03b2f8eaa47c0375dcce7cb77c47",
+      "after": "07f14fe639cb1371c05fcd026a7ca50515bb3bc7a55f06378b4d3051651bd32f"
+    }
+  ]
+}

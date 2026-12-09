@@ -1,0 +1,148 @@
+--- a/libcef/browser/devtools/devtools_controller.cc
++++ b/libcef/browser/devtools/devtools_controller.cc
+@@ -9,6 +9,119 @@
+ #include "cef/libcef/browser/devtools/devtools_util.h"
+ #include "cef/libcef/browser/thread_util.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include <algorithm>
++#include <cmath>
++#include "base/strings/utf_string_conversions.h"
++#include "content/public/browser/media_session.h"
++#include "content/public/browser/picture_in_picture_window_controller.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/video_picture_in_picture_window_controller.h"
++#include "content/public/browser/web_contents.h"
++#include "services/media_session/public/cpp/media_metadata.h"
++#include "services/media_session/public/cpp/media_position.h"
++
++namespace {
++// Crack/CEF transport adaptation. Product decisions stay in Crack, following
++// Arc's behavior. All fields and actions here are Chromium browser-process state.
++base::DictValue CrackNativeMedia(content::WebContents* contents,
++                               const std::string& method,
++                               const base::DictValue* params) {
++  base::DictValue result;
++  if (!contents || contents->IsBeingDestroyed()) {
++    result.Set("available", false);
++    return result;
++  }
++  auto* session = content::MediaSession::GetIfExists(contents);
++  result.Set("available", true);
++  result.Set("audible", contents->IsCurrentlyAudible());
++  result.Set("muted", contents->IsAudioMuted());
++  result.Set("pip", contents->HasPictureInPictureVideo());
++  result.Set("documentPiP", contents->HasPictureInPictureDocument());
++  result.Set("fullscreen", contents->IsFullscreen());
++  result.Set("url", contents->GetLastCommittedURL().spec());
++  result.Set("status", 3);
++  result.Set("playing", false);
++  if (!session) return result;
++  const std::string identity = content::MediaSession::GetRequestIdFromWebContents(contents).ToString();
++  result.Set("sessionID", identity);
++  auto info = session->GetMediaSessionInfoSync();
++  if (info) {
++    result.Set("status", static_cast<int>(info->state));
++    result.Set("playing", info->playback_state == media_session::mojom::MediaPlaybackState::kPlaying);
++    result.Set("controllable", info->is_controllable);
++    result.Set("microphone", static_cast<int>(info->microphone_state));
++    result.Set("camera", static_cast<int>(info->camera_state));
++    base::ListValue types;
++    if (info->audio_video_states) {
++      for (auto state : *info->audio_video_states) types.Append(static_cast<int>(state));
++    }
++    result.Set("contentTypes", std::move(types));
++  }
++  base::ListValue actions;
++  for (auto action : session->GetMediaSessionActionsSync()) actions.Append(static_cast<int>(action));
++  result.Set("actions", std::move(actions));
++  const auto& metadata = session->GetMediaSessionMetadata();
++  result.Set("title", base::UTF16ToUTF8(metadata.title));
++  result.Set("artist", base::UTF16ToUTF8(metadata.artist));
++  if (auto* frame = session->GetRoutedFrame()) {
++    result.Set("origin", frame->GetLastCommittedOrigin().Serialize());
++  }
++  if (auto position = session->GetMediaSessionPosition()) {
++    double duration = position->duration().InSecondsF();
++    if (std::isfinite(duration)) result.Set("duration", duration);
++    double time = position->GetPosition().InSecondsF();
++    if (std::isfinite(time)) result.Set("time", time);
++    result.Set("rate", position->playback_rate());
++  }
++  if (contents->HasPictureInPictureVideo()) {
++    auto* controller = content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents);
++    if (auto bounds = controller->GetWindowBoundsInScreen()) {
++      base::DictValue rect;
++      rect.Set("x", bounds->x()); rect.Set("y", bounds->y());
++      rect.Set("width", bounds->width()); rect.Set("height", bounds->height());
++      result.Set("pipBounds", std::move(rect));
++    }
++  }
++  if (method == "CrackMedia.snapshot") return result;
++  if (method != "CrackMedia.action" || !params) {
++    result.Set("error", "Unsupported native media method"); return result;
++  }
++  const std::string* expected = params->FindString("sessionID");
++  const std::string* action = params->FindString("action");
++  if (!expected || *expected != identity || !action) {
++    result.Set("error", "Media session changed"); return result;
++  }
++  using Suspend = media_session::mojom::MediaSession::SuspendType;
++  using Action = media_session::mojom::MediaSessionAction;
++  if (*action == "play") session->Resume(Suspend::kUI);
++  else if (*action == "pause") session->Suspend(Suspend::kUI);
++  else if (*action == "stop") session->Stop(Suspend::kUI);
++  else if (*action == "next") session->NextTrack();
++  else if (*action == "previous") session->PreviousTrack();
++  else if (*action == "seek" || *action == "scrub" || *action == "skip") {
++    auto seconds = params->FindDouble("seconds");
++    if (!seconds || !std::isfinite(*seconds)) { result.Set("error", "Invalid seek"); return result; }
++    if (*action == "seek") session->SeekTo(base::Seconds(std::max(0.0, *seconds)));
++    else if (*action == "scrub") session->ScrubTo(base::Seconds(std::max(0.0, *seconds)));
++    else if (*seconds != 0) session->Seek(base::Seconds(*seconds));
++  }
++  else if (*action == "enterPiP") session->EnterPictureInPicture();
++  else if (*action == "exitPiP") session->ExitPictureInPicture();
++  else if (*action == "closePiP") {
++    if (contents->HasPictureInPictureVideo())
++      content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents)->Close(params->FindBool("pause").value_or(false));
++  }
++  else if (*action == "microphone") session->DidReceiveAction(Action::kToggleMicrophone);
++  else if (*action == "camera") session->DidReceiveAction(Action::kToggleCamera);
++  else if (*action == "hangUp") session->DidReceiveAction(Action::kHangUp);
++  else if (*action == "raise") session->DidReceiveAction(Action::kRaise);
++  else if (*action == "skipAd") session->SkipAd();
++  else { result.Set("error", "Unsupported native media action"); return result; }
++  result.Set("accepted", true);
++  return result;
++}
++}  // namespace
++
+ 
+ CefDevToolsController::CefDevToolsController(
+     content::WebContents* inspected_contents)
+@@ -34,6 +147,25 @@
+     return false;
+   }
+ 
++  // Crack's in-process CEF adapter only. These methods never reach a remote
++  // DevTools agent and expose no TCP endpoint or renderer binding.
++  if (message.find("CrackMedia.") != std::string_view::npos) {
++    auto request = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
++    if (request) {
++      const std::string* method = request->FindString("method");
++      auto id = request->FindInt("id");
++      if (method && id && method->starts_with("CrackMedia.")) {
++        base::DictValue response;
++        response.Set("id", *id);
++        response.Set("result", CrackNativeMedia(inspected_contents_, *method,
++                                             request->FindDict("params")));
++        std::string wire;
++        base::JSONWriter::Write(response, &wire);
++        DispatchProtocolMessage(agent_host_.get(), base::as_bytes(base::span(wire)));
++        return true;
++      }
++    }
++  }
+   agent_host_->DispatchProtocolMessage(this,
+                                        base::as_bytes(base::span(message)));
+   return true;

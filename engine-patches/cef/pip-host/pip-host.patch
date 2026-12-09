@@ -1,0 +1,716 @@
+diff --git a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
+--- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
++++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
+@@ -28,6 +28,11 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+   base::FilePath GetChildProcessPath(int flags) override;
++  // Crack: a Picture in Picture video that the embedder hosts gets no Chrome
++  // window (crack_pip_host_mac.mm).
++  std::unique_ptr<content::VideoOverlayWindow>
++  CreateWindowForVideoPictureInPicture(
++      content::VideoPictureInPictureWindowController* controller) override;
+ #endif
+ 
+   void CleanupOnUIThread() override;
+diff --git a/cef/libcef/browser/chrome/crack_pip_host.h b/cef/libcef/browser/chrome/crack_pip_host.h
+new file mode 100644
+--- /dev/null
++++ b/cef/libcef/browser/chrome/crack_pip_host.h
+@@ -0,0 +1,35 @@
++// Crack Picture in Picture host: state of a Picture in Picture video whose
++// surface the embedder shows in a window of its own. See
++// crack_pip_host_mac.mm.
++
++#ifndef CEF_LIBCEF_BROWSER_CHROME_CRACK_PIP_HOST_H_
++#define CEF_LIBCEF_BROWSER_CHROME_CRACK_PIP_HOST_H_
++
++#include <cstdint>
++#include <optional>
++
++namespace content {
++class VideoOverlayWindow;
++}
++
++namespace crack_pip_host {
++
++// What Chrome told the object standing in for the Picture in Picture window
++// about the controls the page supports.
++struct ControlState {
++  int64_t host_id = 0;
++  bool play_pause_visible = false;
++  bool next_track_visible = false;
++  bool previous_track_visible = false;
++  bool microphone_visible = false;
++  bool camera_visible = false;
++  bool hang_up_visible = false;
++};
++
++// The state of `window` when it is a hosted surface. Otherwise nullopt, and
++// `window` is Chrome's own VideoOverlayWindowViews.
++std::optional<ControlState> StateOf(content::VideoOverlayWindow* window);
++
++}  // namespace crack_pip_host
++
++#endif  // CEF_LIBCEF_BROWSER_CHROME_CRACK_PIP_HOST_H_
+diff --git a/cef/libcef/browser/chrome/crack_pip_host_mac.mm b/cef/libcef/browser/chrome/crack_pip_host_mac.mm
+new file mode 100644
+--- /dev/null
++++ b/cef/libcef/browser/chrome/crack_pip_host_mac.mm
+@@ -0,0 +1,555 @@
++// Crack Picture in Picture host. While a handler is registered, a Picture in
++// Picture video gets no Chrome window: the object the controller holds as its
++// window only reports show, hide, close and size changes to the embedder, and
++// the video is drawn by a compositor of its own into a plain view that the
++// embedder places in a window it owns. Arc shows its Picture in Picture video
++// the same way. Without a handler Chrome's own window is used as before.
++// Private in-process transport, synchronous on the browser UI thread.
++
++#import <Cocoa/Cocoa.h>
++
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <set>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "cc/layers/deadline_policy.h"
++#include "cef/libcef/browser/browser_host_base.h"
++#include "cef/libcef/browser/chrome/chrome_content_browser_client_cef.h"
++#include "cef/libcef/browser/chrome/crack_pip_host.h"
++#include "cef/libcef/browser/thread_util.h"
++#include "components/viz/common/surfaces/surface_id.h"
++#include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
++#include "content/public/browser/context_factory.h"
++#include "content/public/browser/overlay_window.h"
++#include "content/public/browser/video_picture_in_picture_window_controller.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/accelerated_widget_mac/accelerated_widget_mac.h"
++#include "ui/accelerated_widget_mac/display_ca_layer_tree.h"
++#include "ui/compositor/compositor.h"
++#include "ui/compositor/layer.h"
++#include "ui/compositor/layer_surface.h"
++#include "ui/compositor/recyclable_compositor_mac.h"
++#include "ui/display/screen.h"
++#include "ui/display/screen_infos.h"
++#include "ui/gfx/ca_layer_params.h"
++#include "ui/gfx/display_color_spaces.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/mac/coordinate_conversion.h"
++#include "ui/gfx/native_ui_types.h"
++
++extern "C" {
++// Everything is called on the browser UI thread. One host stands for the
++// Picture in Picture video of one tab and is reused for every session of that
++// tab; `host_id` names it from `created` to `destroyed`.
++typedef struct {
++  // Whether the embedder shows the Picture in Picture video of this browser
++  // itself. Asked when a tab first needs a Picture in Picture window; a
++  // browser that is refused gets Chrome's own window.
++  bool (*accepts)(int browser_id, void* context);
++  // `ns_view` draws the video: the embedder owns its placement only and may
++  // keep it until `destroyed`. The size is the page's video element.
++  void (*created)(int64_t host_id, int browser_id, void* ns_view, int width,
++                  int height, void* context);
++  // The video's own size, for the aspect ratio. Sent before `show` and again
++  // whenever the video changes.
++  void (*natural_size_changed)(int64_t host_id, int width, int height,
++                               void* context);
++  // A session started: show the view before returning, and return whether
++  // it is shown. Chrome asks whether the view is visible before it lets the
++  // session end, and reads the frame of the view's window as the size of the
++  // Picture in Picture window. A session that is not shown is ended.
++  bool (*show)(int64_t host_id, void* context);
++  // The session ended, or the tab is going away: the view no longer draws.
++  void (*hide)(int64_t host_id, void* context);
++  void (*close)(int64_t host_id, void* context);
++  // The tab is gone. The view is inert from here on.
++  void (*destroyed)(int64_t host_id, void* context);
++} cef_crack_pip_host_handler_v1;
++}
++
++// The view handed to the embedder. Its layer shows the output of a compositor
++// that holds nothing but the video surface.
++@interface CrackPipVideoView : NSView
++- (instancetype)initWithCompositor:(ui::RecyclableCompositorMac*)compositor
++                              size:(const gfx::Size&)size
++                      displayVSync:(BOOL)displayVSync;
++- (void)showSurface:(const viz::SurfaceId&)surfaceId;
++- (void)stopRendering;
++- (void)invalidateCompositor;
++- (void)updateCALayerParams:(gfx::CALayerParams*)params;
++- (BOOL)isVisible;
++@end
++
++namespace crack_pip_host {
++namespace {
++
++enum RenderReason { kSurfaceChanged = 0, kFrameChanged = 1 };
++enum RenderState { kIdle = 0, kRendering = 1, kStopped = 2 };
++
++struct Handler {
++  cef_crack_pip_host_handler_v1 functions = {};
++  void* context = nullptr;
++  // The surface is always rastered at one pixel per point of the view's
++  // bounds, whatever the display, as in Arc: the embedder gives the view a
++  // fixed size and scales its layer. False: also as in Arc, the compositor is
++  // told of no display and a 60 Hz refresh rate. True: it is told the display
++  // the view is on and that display's refresh rate.
++  bool display_vsync = false;
++};
++
++Handler& CurrentHandler() {
++  static Handler handler;
++  return handler;
++}
++
++int64_t NextHostID() {
++  static int64_t next = 0;
++  return ++next;
++}
++
++// The browser whose page asked for Picture in Picture, or 0.
++int BrowserIDFor(content::VideoPictureInPictureWindowController* controller) {
++  content::WebContents* contents = controller->GetWebContents();
++  if (contents)
++    contents = contents->GetOutermostWebContents();
++  auto browser = CefBrowserHostBase::GetBrowserForContents(contents);
++  return browser ? browser->GetIdentifier() : 0;
++}
++
++// Owns the compositor and receives its output for the view.
++class VideoWidget final : public ui::AcceleratedWidgetMacNSView {
++ public:
++  VideoWidget(const gfx::Size& size, bool display_vsync) {
++    compositor_ = std::make_unique<ui::RecyclableCompositorMac>(
++        content::GetContextFactory());
++    compositor_->widget()->SetNSView(this);
++    view_ = [[CrackPipVideoView alloc] initWithCompositor:compositor_.get()
++                                                     size:size
++                                             displayVSync:display_vsync];
++  }
++  VideoWidget(const VideoWidget&) = delete;
++  VideoWidget& operator=(const VideoWidget&) = delete;
++  ~VideoWidget() {
++    [view_ stopRendering];
++    [view_ invalidateCompositor];
++    compositor_->widget()->ResetNSView();
++    compositor_.reset();
++  }
++
++  CrackPipVideoView* view() const { return view_; }
++
++  void AcceleratedWidgetCALayerParamsUpdated(
++      gfx::CALayerParams params) override {
++    [view_ updateCALayerParams:&params];
++  }
++
++ private:
++  std::unique_ptr<ui::RecyclableCompositorMac> compositor_;
++  CrackPipVideoView* __strong view_;
++};
++
++class Coordinator;
++std::set<Coordinator*>& ActiveCoordinators() {
++  static base::NoDestructor<std::set<Coordinator*>> coordinators;
++  return *coordinators;
++}
++
++// What the controller holds as its window. It lives as long as the
++// controller, that is as long as the tab, and is shown again for each session.
++class Coordinator final : public content::VideoOverlayWindow {
++ public:
++  Coordinator(content::VideoPictureInPictureWindowController* controller,
++              int browser_id)
++      : host_id_(NextHostID()), controller_(controller) {
++    const gfx::Size size = controller->GetSourceBounds().size();
++    const Handler& handler = CurrentHandler();
++    widget_ = std::make_unique<VideoWidget>(size, handler.display_vsync);
++    ActiveCoordinators().insert(this);
++    if (handler.functions.created) {
++      handler.functions.created(host_id_, browser_id,
++                                (__bridge void*)widget_->view(), size.width(),
++                                size.height(), handler.context);
++    }
++  }
++  Coordinator(const Coordinator&) = delete;
++  Coordinator& operator=(const Coordinator&) = delete;
++  // This object is owned for the life of the tab, so it reports its own end;
++  // the compositor is released first and the view the embedder may still hold
++  // is inert by then.
++  ~Coordinator() override {
++    ActiveCoordinators().erase(this);
++    widget_.reset();
++    const Handler& handler = CurrentHandler();
++    if (handler.functions.destroyed)
++      handler.functions.destroyed(host_id_, handler.context);
++  }
++
++  int64_t host_id() const { return host_id_; }
++
++  ControlState state() const {
++    ControlState state;
++    state.host_id = host_id_;
++    state.play_pause_visible = play_pause_visible_;
++    state.next_track_visible = next_track_visible_;
++    state.previous_track_visible = previous_track_visible_;
++    state.microphone_visible = microphone_visible_;
++    state.camera_visible = camera_visible_;
++    state.hang_up_visible = hang_up_visible_;
++    return state;
++  }
++
++  // The size the page is told its Picture in Picture window has. The frame
++  // of the embedder's window can be larger than the video it shows, so the
++  // embedder states the size instead; the page hears of every change.
++  bool SetViewport(const gfx::Size& size) {
++    return Controller()->SetExternalViewportForCrack(SessionToken(), size);
++  }
++
++  // content::VideoOverlayWindow. As in Arc, visibility, activity and bounds
++  // are those of the view in the embedder's window.
++  bool IsActive() const override { return widget_->view().window.keyWindow; }
++  void Close() override {
++    [widget_->view() stopRendering];
++    const Handler& handler = CurrentHandler();
++    if (handler.functions.close)
++      handler.functions.close(host_id_, handler.context);
++  }
++  void ShowInactive() override {
++    const Handler& handler = CurrentHandler();
++    if (handler.functions.show &&
++        handler.functions.show(host_id_, handler.context)) {
++      return;
++    }
++    // The controller only closes a session whose window is visible, so one
++    // the embedder did not show could never end. End it as a window closed by
++    // the system would, once the controller has finished starting it.
++    CEF_POST_TASK(CEF_UIT,
++                  base::BindOnce(&Coordinator::Abandon,
++                                 weak_factory_.GetWeakPtr(), SessionToken()));
++  }
++  void Hide() override {
++    [widget_->view() stopRendering];
++    const Handler& handler = CurrentHandler();
++    if (handler.functions.hide)
++      handler.functions.hide(host_id_, handler.context);
++  }
++  bool IsVisible() const override { return [widget_->view() isVisible]; }
++  gfx::Rect GetBounds() override {
++    return gfx::ScreenRectFromNSRect(widget_->view().window.frame);
++  }
++  void UpdateNaturalSize(const gfx::Size& natural_size) override {
++    const Handler& handler = CurrentHandler();
++    if (handler.functions.natural_size_changed) {
++      handler.functions.natural_size_changed(host_id_, natural_size.width(),
++                                             natural_size.height(),
++                                             handler.context);
++    }
++  }
++  void SetPlaybackState(PlaybackState playback_state) override {}
++  void SetPlayPauseButtonVisibility(bool is_visible) override {
++    play_pause_visible_ = is_visible;
++  }
++  void SetSkipAdButtonVisibility(bool is_visible) override {}
++  void SetNextTrackButtonVisibility(bool is_visible) override {
++    next_track_visible_ = is_visible;
++  }
++  void SetPreviousTrackButtonVisibility(bool is_visible) override {
++    previous_track_visible_ = is_visible;
++  }
++  void SetHidePictureInPictureButtonVisibility(bool is_visible) override {}
++  void SetMicrophoneMuted(bool muted) override {}
++  void SetCameraState(bool turned_on) override {}
++  void SetMediaMuted(bool muted) override {}
++  void SetToggleMicrophoneButtonVisibility(bool is_visible) override {
++    microphone_visible_ = is_visible;
++  }
++  void SetToggleCameraButtonVisibility(bool is_visible) override {
++    camera_visible_ = is_visible;
++  }
++  void SetHangUpButtonVisibility(bool is_visible) override {
++    hang_up_visible_ = is_visible;
++  }
++  void SetNextSlideButtonVisibility(bool is_visible) override {}
++  void SetPreviousSlideButtonVisibility(bool is_visible) override {}
++  void SetMediaPosition(
++      const media_session::MediaPosition& position) override {}
++  void SetSourceTitle(const std::u16string& source_title) override {}
++  void SetFaviconImages(
++      const std::vector<media_session::MediaImage>& images) override {}
++  void SetSurfaceId(const viz::SurfaceId& surface_id) override {
++    [widget_->view() showSurface:surface_id];
++  }
++  void SetPlaybackControlsVisibility(bool is_visible) override {}
++  void SetImmersiveVideoOptions(
++      const content::ImmersiveOptions& options) override {}
++
++ private:
++  content::VideoPictureInPictureWindowControllerImpl* Controller() const {
++    return static_cast<content::VideoPictureInPictureWindowControllerImpl*>(
++        controller_.get());
++  }
++  // Names the session being shown; empty without one.
++  std::string SessionToken() const {
++    return Controller()->PictureInPictureSessionIdForCrack();
++  }
++  // `token` is the session that was not shown. Nothing is done when it has
++  // ended since, or the view has become visible after all.
++  void Abandon(const std::string& token) {
++    if (token.empty() || token != SessionToken() || IsVisible())
++      return;
++    content::VideoPictureInPictureWindowController* controller = controller_;
++    // Destroys this object.
++    controller->OnWindowDestroyed(/*should_pause_video=*/false);
++  }
++
++  const int64_t host_id_;
++  // Owns this object.
++  const raw_ptr<content::VideoPictureInPictureWindowController> controller_;
++  std::unique_ptr<VideoWidget> widget_;
++  bool play_pause_visible_ = false;
++  bool next_track_visible_ = false;
++  bool previous_track_visible_ = false;
++  bool microphone_visible_ = false;
++  bool camera_visible_ = false;
++  bool hang_up_visible_ = false;
++  base::WeakPtrFactory<Coordinator> weak_factory_{this};
++};
++
++bool SetViewport(int64_t host_id, const gfx::Size& size) {
++  for (Coordinator* coordinator : ActiveCoordinators()) {
++    if (coordinator->host_id() == host_id)
++      return coordinator->SetViewport(size);
++  }
++  return false;
++}
++
++}  // namespace
++
++std::optional<ControlState> StateOf(content::VideoOverlayWindow* window) {
++  for (Coordinator* coordinator : ActiveCoordinators()) {
++    if (static_cast<content::VideoOverlayWindow*>(coordinator) == window)
++      return coordinator->state();
++  }
++  return std::nullopt;
++}
++
++}  // namespace crack_pip_host
++
++@implementation CrackPipVideoView {
++  raw_ptr<ui::RecyclableCompositorMac> _compositor;
++  std::unique_ptr<ui::Layer> _rootLayer;
++  std::unique_ptr<ui::Layer> _surfaceLayer;
++  std::unique_ptr<ui::DisplayCALayerTree> _displayCALayerTree;
++  std::optional<viz::SurfaceId> _surfaceId;
++  int _renderState;
++  BOOL _displayVSync;
++}
++
++- (instancetype)initWithCompositor:(ui::RecyclableCompositorMac*)compositor
++                              size:(const gfx::Size&)size
++                      displayVSync:(BOOL)displayVSync {
++  if (!compositor)
++    return nil;
++  self = [super
++      initWithFrame:NSMakeRect(0, 0, size.width(), size.height())];
++  if (self) {
++    self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++    _compositor = compositor;
++    _displayVSync = displayVSync;
++    _renderState = crack_pip_host::kIdle;
++    CALayer* layer = [CALayer layer];
++    _displayCALayerTree = std::make_unique<ui::DisplayCALayerTree>(layer);
++    self.layer = layer;
++    self.wantsLayer = YES;
++    _rootLayer = ui::Layer::Create(ui::LAYER_SOLID_COLOR);
++    _compositor->compositor()->SetRootLayer(_rootLayer.get());
++    self.postsFrameChangedNotifications = YES;
++    [NSNotificationCenter.defaultCenter
++        addObserver:self
++           selector:@selector(frameDidChange:)
++               name:NSViewFrameDidChangeNotification
++             object:self];
++  }
++  return self;
++}
++
++- (void)dealloc {
++  [NSNotificationCenter.defaultCenter removeObserver:self];
++}
++
++- (void)showSurface:(const viz::SurfaceId&)surfaceId {
++  _surfaceId = surfaceId;
++  [self render:crack_pip_host::kSurfaceChanged];
++}
++
++// The compositor's output follows the view's bounds. A frame change only
++// redraws a surface that is being shown: after stopRendering nothing is drawn
++// until the next session supplies its surface.
++- (void)render:(int)reason {
++  if (!_surfaceId || !_compositor)
++    return;
++  if (reason != crack_pip_host::kSurfaceChanged &&
++      _renderState == crack_pip_host::kStopped)
++    return;
++  const NSRect bounds = self.bounds;
++  const gfx::Rect rect(static_cast<int>(bounds.origin.x),
++                       static_cast<int>(bounds.origin.y),
++                       static_cast<int>(bounds.size.width),
++                       static_cast<int>(bounds.size.height));
++  const gfx::Size size = rect.size();
++  if (!_surfaceLayer) {
++    _surfaceLayer = ui::Layer::Create(ui::LAYER_SURFACE);
++    _rootLayer->Add(_surfaceLayer.get());
++  }
++  _surfaceLayer->SetBounds(rect);
++  _rootLayer->SetBounds(rect);
++  _rootLayer->SetVisible(true);
++  ui::LayerSurface* surface = _surfaceLayer->AsSurface();
++  if (reason == crack_pip_host::kSurfaceChanged) {
++    ui::Compositor* compositor = _compositor->compositor();
++    if (const viz::SurfaceId* shown = surface->GetSurfaceId())
++      compositor->RemoveChildFrameSink(shown->frame_sink_id());
++    compositor->AddChildFrameSink(_surfaceId->frame_sink_id());
++  }
++  surface->SetShowSurface(*_surfaceId, size,
++                          cc::DeadlinePolicy::UseDefaultDeadline(), true);
++  int64_t displayID = 0;
++  float refreshRate = 60.0f;
++  if (_displayVSync && self.window) {
++    auto* screen = display::Screen::Get();
++    const auto infos = screen->GetScreenInfosNearestDisplay(
++        screen->GetDisplayNearestView(gfx::NativeView(self)).id());
++    const auto& info = infos.current();
++    displayID = info.display_id;
++    if (info.display_frequency > 0)
++      refreshRate = info.display_frequency;
++  }
++  _compositor->UpdateSurface(size, 1.0f, gfx::DisplayColorSpaces(), displayID,
++                             refreshRate);
++  _compositor->Unsuspend();
++  _renderState = crack_pip_host::kRendering;
++}
++
++- (void)stopRendering {
++  if (_renderState != crack_pip_host::kRendering)
++    return;
++  if (_compositor) {
++    if (const viz::SurfaceId* shown = _surfaceLayer->AsSurface()->GetSurfaceId())
++      _compositor->compositor()->RemoveChildFrameSink(shown->frame_sink_id());
++  }
++  _rootLayer->Remove(_surfaceLayer.get());
++  _surfaceLayer.reset();
++  if (_compositor)
++    _compositor->Suspend();
++  _renderState = crack_pip_host::kStopped;
++}
++
++// The compositor is about to be destroyed. Detach the root layer first so
++// that the view can be released at any later time.
++- (void)invalidateCompositor {
++  if (!_compositor)
++    return;
++  _compositor->compositor()->SetRootLayer(nullptr);
++  _compositor = nullptr;
++}
++
++- (void)updateCALayerParams:(gfx::CALayerParams*)params {
++  _displayCALayerTree->UpdateCALayerTree(std::move(*params));
++}
++
++- (BOOL)isVisible {
++  return self.window && self.alphaValue != 0 &&
++         !self.hiddenOrHasHiddenAncestor && !NSIsEmptyRect(self.visibleRect);
++}
++
++- (void)frameDidChange:(NSNotification*)notification {
++  [self render:crack_pip_host::kFrameChanged];
++}
++
++- (void)viewDidEndLiveResize {
++  [super viewDidEndLiveResize];
++  [self render:crack_pip_host::kFrameChanged];
++}
++
++// The display the compositor is told of is that of the view's window.
++- (void)viewDidMoveToWindow {
++  [super viewDidMoveToWindow];
++  if (!_displayVSync)
++    return;
++  [NSNotificationCenter.defaultCenter
++      removeObserver:self
++                name:NSWindowDidChangeScreenNotification
++              object:nil];
++  if (self.window) {
++    [NSNotificationCenter.defaultCenter
++        addObserver:self
++           selector:@selector(windowDidChangeScreen:)
++               name:NSWindowDidChangeScreenNotification
++             object:self.window];
++  }
++  [self render:crack_pip_host::kFrameChanged];
++}
++
++- (void)windowDidChangeScreen:(NSNotification*)notification {
++  [self render:crack_pip_host::kFrameChanged];
++}
++
++@end
++
++// Installs (or, with a null handler, removes) the embedder's Picture in
++// Picture host. It applies from the next Picture in Picture window a tab
++// needs; a tab whose video is already hosted keeps its host. See Handler for
++// `display_vsync`.
++extern "C" CEF_EXPORT bool cef_crack_pip_host_set_handler_v1(
++    const cef_crack_pip_host_handler_v1* functions,
++    void* context,
++    bool display_vsync) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto& handler = crack_pip_host::CurrentHandler();
++  if (!functions || !functions->accepts || !functions->created ||
++      !functions->show || !functions->hide || !functions->close ||
++      !functions->destroyed) {
++    handler = {};
++    return true;
++  }
++  handler.functions = *functions;
++  handler.context = context;
++  handler.display_vsync = display_vsync;
++  return true;
++}
++
++// States the size of the video as the embedder shows it, in points, for the
++// session the host is showing. False when the host is unknown, has no
++// session, or the size is empty.
++extern "C" CEF_EXPORT bool cef_crack_pip_host_set_viewport_v1(int64_t host_id,
++                                                              int width,
++                                                              int height) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  if (width <= 0 || height <= 0)
++    return false;
++  return crack_pip_host::SetViewport(host_id, gfx::Size(width, height));
++}
++
++std::unique_ptr<content::VideoOverlayWindow>
++ChromeContentBrowserClientCef::CreateWindowForVideoPictureInPicture(
++    content::VideoPictureInPictureWindowController* controller) {
++  const auto& handler = crack_pip_host::CurrentHandler();
++  if (handler.functions.accepts) {
++    const int browser_id = crack_pip_host::BrowserIDFor(controller);
++    if (browser_id && handler.functions.accepts(browser_id, handler.context)) {
++      return std::make_unique<crack_pip_host::Coordinator>(controller,
++                                                           browser_id);
++    }
++  }
++  return ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
++      controller);
++}
+diff --git a/cef/libcef/browser/devtools/devtools_controller.cc b/cef/libcef/browser/devtools/devtools_controller.cc
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -22,6 +22,8 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/reload_type.h"
+ #include "url/origin.h"
++#include "build/build_config.h"
++#include "cef/libcef/browser/chrome/crack_pip_host.h"
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+ #include "content/browser/media/media_web_contents_observer.h"
+ #include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+@@ -117,6 +119,17 @@
+   return state;
+ }
+ 
++// The state of a Picture in Picture video that the embedder hosts in its own
++// window. Such a window object is not a VideoOverlayWindowViews.
++std::optional<crack_pip_host::ControlState> CrackHostedPictureInPicture(
++    content::VideoOverlayWindow* window) {
++#if BUILDFLAG(IS_MAC)
++  return crack_pip_host::StateOf(window);
++#else
++  return std::nullopt;
++#endif
++}
++
+ // Crack/CEF transport adaptation. Product decisions stay in Crack, following
+ // Arc's behavior. All fields and actions here are Chromium browser-process state.
+ base::DictValue CrackNativeMedia(content::WebContents* contents,
+@@ -187,7 +200,8 @@
+   }
+   if (contents->HasPictureInPictureVideo()) {
+     auto* controller = content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents);
+-    if (auto* overlay = static_cast<VideoOverlayWindowViews*>(controller->GetWindowForTesting())) {
++    const auto hosted = CrackHostedPictureInPicture(controller->GetWindowForTesting());
++    if (controller->GetWindowForTesting()) {
+       if (auto* owner = content::VideoPictureInPictureWindowControllerImpl::FromWebContents(contents)) {
+         result.Set("pipSessionID", owner->PictureInPictureSessionIdForCrack());
+         const gfx::Size viewport = owner->GetSize();
+@@ -195,6 +209,19 @@
+         logical.Set("width", viewport.width()); logical.Set("height", viewport.height());
+         result.Set("pipLogicalViewport", std::move(logical));
+       }
++    }
++    if (hosted) {
++      // The embedder shows the video itself: there is no window to adopt, so no
++      // pipBounds, and the control state comes from the object standing in for
++      // the window.
++      result.Set("pipHostID", static_cast<double>(hosted->host_id));
++      result.Set("pipPlayPauseVisible", hosted->play_pause_visible);
++      result.Set("pipNextTrackVisible", hosted->next_track_visible);
++      result.Set("pipPreviousTrackVisible", hosted->previous_track_visible);
++      result.Set("pipMicrophoneVisible", hosted->microphone_visible);
++      result.Set("pipCameraVisible", hosted->camera_visible);
++      result.Set("pipHangUpVisible", hosted->hang_up_visible);
++    } else if (auto* overlay = static_cast<VideoOverlayWindowViews*>(controller->GetWindowForTesting())) {
+       result.Set("pipVisualActive", overlay->HasExternalVisualLayoutForCrack());
+       if (auto sequence = overlay->ExternalVisualSequenceForCrack())
+         result.Set("pipVisualSequence", static_cast<double>(*sequence));
+@@ -220,7 +247,7 @@
+       result.Set("sourceRootViewBoundsInScreenDIP", std::move(root_rect));
+       result.Set("sourceDeviceScaleFactor", view->GetDeviceScaleFactor());
+     }
+-    if (auto bounds = controller->GetWindowBoundsInScreen()) {
++    if (auto bounds = hosted ? std::nullopt : controller->GetWindowBoundsInScreen()) {
+       base::DictValue rect;
+       rect.Set("x", bounds->x()); rect.Set("y", bounds->y());
+       rect.Set("width", bounds->width()); rect.Set("height", bounds->height());
+@@ -292,6 +319,9 @@
+     if (!owner || owner->PictureInPictureSessionIdForCrack() != *token) {
+       result.Set("error", "Native PiP presentation changed"); return result;
+     }
++    if (CrackHostedPictureInPicture(owner->GetWindowForTesting())) {
++      result.Set("error", "Native PiP visual layout does not apply to a hosted surface"); return result;
++    }
+     auto* overlay = static_cast<VideoOverlayWindowViews*>(owner->GetWindowForTesting());
+     if (!overlay) { result.Set("error", "Native PiP window missing"); return result; }
+     std::optional<VideoOverlayWindowViews::ExternalVisualLayoutForCrack> layout;
+@@ -313,7 +343,9 @@
+     // preserving the actual native video surface and controller.
+     if (contents->HasPictureInPictureVideo()) {
+       auto* native = content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents);
+-      auto* overlay = static_cast<VideoOverlayWindowViews*>(native->GetWindowForTesting());
++      // A hosted surface has no Chromium controls to suppress.
++      auto* overlay = CrackHostedPictureInPicture(native->GetWindowForTesting())
++          ? nullptr : static_cast<VideoOverlayWindowViews*>(native->GetWindowForTesting());
+       if (overlay) {
+         if (params->FindBool("external").value_or(false))
+           overlay->ForceControlsVisibleForTesting(false, false);
+diff --git a/cef/libcef/browser/native/browser_platform_delegate_native_mac.mm b/cef/libcef/browser/native/browser_platform_delegate_native_mac.mm
+--- a/cef/libcef/browser/native/browser_platform_delegate_native_mac.mm
++++ b/cef/libcef/browser/native/browser_platform_delegate_native_mac.mm
+@@ -664,3 +664,7 @@
+   return static_cast<content::RenderWidgetHostViewMac*>(
+       web_contents_->GetRenderWidgetHostView());
+ }
++
++// Crack Picture in Picture videos in an embedder window (private transport);
++// built in this translation unit so the CEF target file list is unchanged.
++#include "cef/libcef/browser/chrome/crack_pip_host_mac.mm"

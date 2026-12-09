@@ -1,0 +1,280 @@
+diff --git a/libcef/browser/download_manager_delegate_impl.cc b/libcef/browser/download_manager_delegate_impl.cc
+--- a/libcef/browser/download_manager_delegate_impl.cc
++++ b/libcef/browser/download_manager_delegate_impl.cc
+@@ -13,6 +13,8 @@
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "cef/include/cef_download_handler.h"
++#include "cef/include/internal/cef_export.h"
++#include "cef/libcef/browser/CrackDetachedDownloadsABI.h"
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/context.h"
+ #include "cef/libcef/browser/download_item_impl.h"
+@@ -33,6 +35,59 @@
+ 
+ namespace {
+ 
++// Accessed only on the browser UI thread. The observer receives copies of
++// manager-owned state and does not participate in target selection.
++CrackDetachedDownloadObserverV1 detached_download_observer = nullptr;
++
++void NotifyDetachedDownload(download::DownloadItem* item, int source_browser_id,
++                            uint32_t download_id) {
++  if (!detached_download_observer)
++    return;
++  CrackDetachedDownloadSnapshotV1 snapshot{};
++  snapshot.size = sizeof(snapshot);
++  snapshot.source_browser_id = source_browser_id;
++  snapshot.download_id = download_id;
++  switch (item->GetState()) {
++    case DownloadItem::IN_PROGRESS:
++      snapshot.state = kCrackDetachedInProgress;
++      break;
++    case DownloadItem::COMPLETE:
++      snapshot.state = kCrackDetachedComplete;
++      break;
++    case DownloadItem::CANCELLED:
++      snapshot.state = kCrackDetachedCancelled;
++      break;
++    case DownloadItem::INTERRUPTED:
++      snapshot.state = kCrackDetachedInterrupted;
++      break;
++    default:
++      return;
++  }
++  snapshot.received_bytes = item->GetReceivedBytes();
++  snapshot.total_bytes = item->GetTotalBytes();
++  snapshot.bytes_per_second = item->CurrentSpeed();
++  snapshot.percent = item->PercentComplete();
++  snapshot.flags = kCrackDetachedResumeKnown;
++  if (item->IsPaused())
++    snapshot.flags |= kCrackDetachedPaused;
++  if (item->CanResume())
++    snapshot.flags |= kCrackDetachedCanResume;
++  const std::string full_path = item->GetFullPath().AsUTF8Unsafe();
++  snapshot.full_path = full_path.c_str();
++  detached_download_observer(&snapshot);
++}
++
++void NotifyDownloadObservationEnded(int source_browser_id, uint32_t download_id) {
++  if (!detached_download_observer)
++    return;
++  CrackDetachedDownloadSnapshotV1 snapshot{};
++  snapshot.size = sizeof(snapshot);
++  snapshot.source_browser_id = source_browser_id;
++  snapshot.download_id = download_id;
++  snapshot.state = kCrackDetachedObservationEnded;
++  detached_download_observer(&snapshot);
++}
++
+ // Helper function to retrieve the CefDownloadHandler.
+ CefRefPtr<CefDownloadHandler> GetDownloadHandler(
+     CefRefPtr<CefBrowserHostBase> browser) {
+@@ -248,8 +303,14 @@
+ 
+     if (manager_) {
+       DownloadItem* item = manager_->GetDownload(download_id_);
+-      if (item && item->GetState() == DownloadItem::IN_PROGRESS) {
+-        item->Cancel(true);
++      if (item) {
++        const auto state = item->GetState();
++        // The detached app can keep this callback after its browser closes.
++        // A queued cancel can arrive while the item is temporarily interrupted.
++        if (state == DownloadItem::INTERRUPTED)
++          return;
++        if (state == DownloadItem::IN_PROGRESS)
++          item->Cancel(true);
+       }
+     }
+ 
+@@ -309,6 +370,14 @@
+ 
+ }  // namespace
+ 
++extern "C" CEF_EXPORT bool cef_crack_set_detached_download_observer_v1(
++    CrackDetachedDownloadObserverV1 observer) {
++  if (!CEF_CURRENTLY_ON_UIT())
++    return false;
++  detached_download_observer = observer;
++  return true;
++}
++
+ CefDownloadManagerDelegateImpl::CefDownloadManagerDelegateImpl(
+     DownloadManager* manager)
+     : manager_(manager), manager_ptr_factory_(manager) {
+@@ -328,12 +397,24 @@
+ 
+ void CefDownloadManagerDelegateImpl::OnDownloadUpdated(DownloadItem* download) {
+   CefRefPtr<CefBrowserHostBase> browser = GetBrowser(download);
++  const auto origin = item_browser_map_.find(download);
++  if (!browser && detached_download_observer) {
++    if (origin != item_browser_map_.end()) {
++      NotifyDetachedDownload(download, origin->second.browser_id,
++                             origin->second.download_id);
++    }
++    return;
++  }
+   CefRefPtr<CefDownloadHandler> handler;
+   if (browser.get()) {
+     handler = GetDownloadHandler(browser);
+   }
+ 
+   if (handler.get()) {
++    if (detached_download_observer && origin != item_browser_map_.end() &&
++        download->GetState() == DownloadItem::IN_PROGRESS) {
++      origin->second.delivered_active_snapshot = true;
++    }
+     CefRefPtr<CefDownloadItemImpl> download_item(
+         new CefDownloadItemImpl(download));
+     CefRefPtr<CefDownloadItemCallback> callback(new CefDownloadItemCallbackImpl(
+@@ -353,16 +434,18 @@
+   ItemBrowserMap::iterator it = item_browser_map_.find(item);
+   DCHECK(it != item_browser_map_.end());
+   if (it != item_browser_map_.end()) {
+-    browser = it->second;
++    const ItemBrowserInfo origin = it->second;
++    browser = origin.browser.get();
+     item_browser_map_.erase(it);
++    NotifyDownloadObservationEnded(origin.browser_id, origin.download_id);
+   }
+ 
+   if (browser) {
+     // Determine if any remaining DownloadItems are associated with the same
+     // browser. If not, then unregister as an observer.
+     bool has_remaining = false;
+-    for (const auto& [other_item, other_browser] : item_browser_map_) {
+-      if (other_browser == browser) {
++    for (const auto& [other_item, origin] : item_browser_map_) {
++      if (origin.browser == browser) {
+         has_remaining = true;
+         break;
+       }
+@@ -453,6 +536,16 @@
+     }
+ 
+     std::ignore = download_item->Detach(nullptr);
++    if (handled && detached_download_observer && callbackObj->IsDetached()) {
++      const auto origin = item_browser_map_.find(item);
++      if (origin != item_browser_map_.end() && origin->second.browser &&
++          !origin->second.delivered_active_snapshot &&
++          item->GetState() == DownloadItem::IN_PROGRESS) {
++        // The continuation resolves its path asynchronously. Deliver the real
++        // item and manager-backed actions while its source still owns a route.
++        OnDownloadUpdated(item);
++      }
++    }
+   }
+ 
+   if (handled) {
+@@ -470,12 +563,12 @@
+ 
+ void CefDownloadManagerDelegateImpl::OnBrowserDestroyed(
+     CefBrowserHostBase* browser) {
+-  for (auto& [item, item_browser] : item_browser_map_) {
+-    if (item_browser == browser) {
++  for (auto& [item, origin] : item_browser_map_) {
++    if (origin.browser == browser) {
+       // Don't call back into browsers that have been destroyed. We're not
+       // canceling the download so it will continue silently until it completes
+       // or until the associated browser context is destroyed.
+-      item_browser = nullptr;
++      origin.browser = nullptr;
+     }
+   }
+ }
+@@ -485,7 +578,7 @@
+     download::DownloadItem* item) {
+   ItemBrowserMap::const_iterator it = item_browser_map_.find(item);
+   if (it != item_browser_map_.end()) {
+-    return it->second.get();
++    return it->second.browser.get();
+   }
+ 
+   CefRefPtr<CefBrowserHostBase> browser;
+@@ -501,7 +594,8 @@
+ 
+   item->AddObserver(this);
+ 
+-  item_browser_map_.insert(std::make_pair(item, browser.get()));
++  item_browser_map_.emplace(
++      item, ItemBrowserInfo{browser.get(), browser->GetIdentifier(), item->GetId()});
+ 
+   // Register as an observer so that we can cancel associated DownloadItems when
+   // the browser is destroyed.
+@@ -516,7 +610,7 @@
+     DownloadItem* item) {
+   ItemBrowserMap::const_iterator it = item_browser_map_.find(item);
+   if (it != item_browser_map_.end()) {
+-    return it->second.get();
++    return it->second.browser.get();
+   }
+ 
+   // If the download is rejected (e.g. ALT+click on an invalid protocol link)
+diff --git a/libcef/browser/download_manager_delegate_impl.h b/libcef/browser/download_manager_delegate_impl.h
+--- a/libcef/browser/download_manager_delegate_impl.h
++++ b/libcef/browser/download_manager_delegate_impl.h
+@@ -63,8 +63,16 @@
+   // Map of DownloadItem to originating CefBrowserHostBase. Maintaining this
+   // map is necessary because DownloadItem::GetWebContents() may return NULL if
+   // the browser navigates while the download is in progress.
++  // Keep numeric provenance for the private observer after releasing the
++  // originating browser. No WebContents or browser is retained by the bridge.
++  struct ItemBrowserInfo {
++    raw_ptr<CefBrowserHostBase> browser;
++    int browser_id;
++    uint32_t download_id;
++    bool delivered_active_snapshot = false;
++  };
+   using ItemBrowserMap =
+-      std::map<raw_ptr<download::DownloadItem>, raw_ptr<CefBrowserHostBase>>;
++      std::map<raw_ptr<download::DownloadItem>, ItemBrowserInfo>;
+   ItemBrowserMap item_browser_map_;
+ };
+ 
+diff --git a/libcef/browser/CrackDetachedDownloadsABI.h b/libcef/browser/CrackDetachedDownloadsABI.h
+new file mode 100644
+--- /dev/null
++++ b/libcef/browser/CrackDetachedDownloadsABI.h
+@@ -0,0 +1,42 @@
++#ifndef CRACK_DETACHED_DOWNLOADS_ABI_H_
++#define CRACK_DETACHED_DOWNLOADS_ABI_H_
++
++#include <stdint.h>
++
++// Private in-process CEF bridge. Both sides run on the browser UI thread.
++// Change the exported function and structure versions together for ABI changes.
++enum CrackDetachedDownloadStateV1 : int32_t {
++    kCrackDetachedInProgress = 0,
++    kCrackDetachedComplete = 1,
++    kCrackDetachedCancelled = 2,
++    kCrackDetachedInterrupted = 3,
++    kCrackDetachedObservationEnded = 4,
++};
++
++enum CrackDetachedDownloadFlagV1 : uint32_t {
++    kCrackDetachedPaused = 1u << 0,
++    kCrackDetachedResumeKnown = 1u << 1,
++    kCrackDetachedCanResume = 1u << 2,
++};
++
++struct CrackDetachedDownloadSnapshotV1 {
++    uint32_t size;
++    int32_t source_browser_id;
++    uint32_t download_id;
++    CrackDetachedDownloadStateV1 state;
++    int64_t received_bytes;
++    int64_t total_bytes;
++    int64_t bytes_per_second;
++    int32_t percent;
++    // Bit zero retains the original ABI's paused value.
++    uint32_t flags;
++    // Borrowed UTF-8 data, valid for the synchronous callback only.
++    const char* full_path;
++};
++
++using CrackDetachedDownloadObserverV1 =
++    void (*)(const CrackDetachedDownloadSnapshotV1* snapshot);
++using CrackSetDetachedDownloadObserverV1 =
++    bool (*)(CrackDetachedDownloadObserverV1 observer);
++
++#endif  // CRACK_DETACHED_DOWNLOADS_ABI_H_

@@ -1,0 +1,50 @@
+diff --git a/cef/libcef/browser/download_manager_delegate_impl.cc b/cef/libcef/browser/download_manager_delegate_impl.cc
+--- a/cef/libcef/browser/download_manager_delegate_impl.cc
++++ b/cef/libcef/browser/download_manager_delegate_impl.cc
+@@ -35,6 +35,16 @@
+ 
+ namespace {
+ 
++// Crack: Arc's download UI never shows a temporary or transient download,
++// from its creation through every later update, and neither does Crack's
++// client download handler. Chromium
++// marks downloads with a caller-forced path, such as the Web Store installer's
++// "Webstore Downloads" CRX, as temporary. Such items keep Chromium's default
++// target and lifecycle and are never associated with a client handler.
++bool IsHiddenFromClient(const DownloadItem* item) {
++  return item->IsTemporary() || item->IsTransient();
++}
++
+ // Accessed only on the browser UI thread. The observer receives copies of
+ // manager-owned state and does not participate in target selection.
+ CrackDetachedDownloadObserverV1 detached_download_observer = nullptr;
+@@ -459,6 +469,9 @@
+ 
+ void CefDownloadManagerDelegateImpl::OnDownloadCreated(DownloadManager* manager,
+                                                        DownloadItem* item) {
++  if (IsHiddenFromClient(item)) {
++    return;
++  }
+   // This callback may arrive after DetermineDownloadTarget, so we allow
+   // association from either method.
+   CefRefPtr<CefBrowserHostBase> browser = GetOrAssociateBrowser(item);
+@@ -486,6 +499,9 @@
+ bool CefDownloadManagerDelegateImpl::DetermineDownloadTarget(
+     DownloadItem* item,
+     download::DownloadTargetCallback* callback) {
++  if (IsHiddenFromClient(item)) {
++    return false;
++  }
+   // This callback may arrive before OnDownloadCreated, so we allow association
+   // from either method.
+   CefRefPtr<CefBrowserHostBase> browser = GetOrAssociateBrowser(item);
+@@ -580,6 +596,9 @@
+   if (it != item_browser_map_.end()) {
+     return it->second.browser.get();
+   }
++  if (IsHiddenFromClient(item)) {
++    return nullptr;
++  }
+ 
+   CefRefPtr<CefBrowserHostBase> browser;
+   content::WebContents* contents =

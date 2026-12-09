@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "external-protocol-launch.patch",
+  "patch_sha256": "414a48190bd4e6006ff9444cccd4e7e7fa43dfb39fafdbd2628bf53d88967448",
+  "files": [
+    {
+      "path": "cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc",
+      "before": "648863665fb84a50c1694d33f007fe0ca431c5dc8bcb8a9d6d3579b580c30eb4",
+      "after": "6162d4e96a807a658d792da173abeaeb213e68730c373f64e6a3d9847482fa2f"
+    }
+  ]
+}

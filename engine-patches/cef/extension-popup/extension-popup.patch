@@ -1,0 +1,856 @@
+diff --git a/cef/libcef/browser/browser_info_manager.cc b/cef/libcef/browser/browser_info_manager.cc
+--- a/cef/libcef/browser/browser_info_manager.cc
++++ b/cef/libcef/browser/browser_info_manager.cc
+@@ -26,6 +26,8 @@
+ #include "content/public/browser/web_ui.h"
+ #include "content/public/browser/web_ui_controller.h"
+ #include "content/public/common/url_constants.h"
++#include "extensions/browser/view_type_utils.h"
++#include "extensions/common/mojom/view_type.mojom.h"
+ 
+ namespace {
+ 
+@@ -651,6 +653,18 @@ bool CefBrowserInfoManager::IsExcludedFrameHost(content::RenderFrameHost* rfh) {
+     return true;
+   }
+ 
++  // Crack: an extension popup or side panel page lives in Chrome's
++  // ExtensionHost, not in a CefBrowser, so no browser info ever arrives for
++  // it. Without this, its renderer waits out the full new-browser-info timeout
++  // (2 s) before the popup page loads.
++  if (!CefBrowserHostBase::GetBrowserForHost(rfh)) {
++    const auto view_type = extensions::GetViewType(web_contents);
++    if (view_type == extensions::mojom::ViewType::kExtensionPopup ||
++        view_type == extensions::mojom::ViewType::kExtensionSidePanel) {
++      return true;
++    }
++  }
++
+   return false;
+ }
+ 
+diff --git a/cef/libcef/browser/chrome/chrome_content_browser_client_cef_mac.mm b/cef/libcef/browser/chrome/chrome_content_browser_client_cef_mac.mm
+--- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef_mac.mm
++++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef_mac.mm
+@@ -13,3 +13,7 @@ ChromeContentBrowserClientCef::CreateWebContentsViewDelegate(
+     content::WebContents* web_contents) {
+   return std::make_unique<ChromeWebContentsViewDelegateCef>(web_contents);
+ }
++
++// Crack extension popups in embedder windows (private transport); built in
++// this translation unit so the CEF target file list is unchanged.
++#include "cef/libcef/browser/chrome/crack_extension_popup_mac.mm"
+diff --git a/cef/libcef/browser/chrome/crack_extension_popup_mac.mm b/cef/libcef/browser/chrome/crack_extension_popup_mac.mm
+new file mode 100644
+--- /dev/null
++++ b/cef/libcef/browser/chrome/crack_extension_popup_mac.mm
+@@ -0,0 +1,649 @@
++// Crack extension popups. Arc does not show Chrome's popup bubble: its
++// engine hands the popup WebContents to the app, which shows the popup's
++// view in a titled window of its own, resizes that window with the popup and
++// closes it with the popup.
++// This transport does the same for Crack: the popup's
++// ExtensionViewHost stays in Chrome (activeTab, the tab it acts on, close and
++// unload handling), only its view is published to the embedder.
++// The same file publishes toolbar action state (as Arc's toolbar shows it:
++// icon with badge, accessible name, tooltip, enabled), runs actions and runs
++// extension keyboard shortcuts for keys the page left alone.
++// Private in-process transport, synchronous on the browser UI thread.
++
++#import <Cocoa/Cocoa.h>
++
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/apple/owned_objc.h"
++#include "base/callback_list.h"
++#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
++#include "base/message_loop/message_pump_apple.h"
++#include "base/no_destructor.h"
++#include "base/scoped_observation.h"
++#include "base/task/single_thread_task_runner.h"
++#include "cef/libcef/browser/browser_host_base.h"
++#include "cef/libcef/browser/thread_util.h"
++#include "chrome/browser/devtools/devtools_window.h"
++#include "chrome/browser/extensions/browser_window_util.h"
++#include "chrome/browser/extensions/commands/command_service.h"
++#include "chrome/browser/extensions/extension_commands_global_registry.h"
++#include "chrome/browser/extensions/extension_view.h"
++#include "chrome/browser/extensions/extension_view_host.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/extensions/extension_popup_types.h"
++#include "chrome/browser/ui/extensions/extensions_container.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
++#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
++#include "chrome/browser/ui/views/extensions/extension_keybinding_registry_views.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "components/input/native_web_keyboard_event.h"
++#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/common/api/extension_action/action_info.h"
++#include "extensions/common/command.h"
++#include "extensions/common/extension.h"
++#include "base/strings/utf_string_conversions.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/base/models/image_model.h"
++#include "ui/content_accelerators/accelerator_util.h"
++#include "ui/gfx/image/image.h"
++#include "ui/views/widget/widget.h"
++
++extern "C" {
++// Everything is called on the browser UI thread. `ns_view` is the popup
++// WebContents' native view; the embedder owns its placement only.
++typedef struct {
++  void (*opened)(uint64_t popup_id, void* ns_view, int width, int height,
++                 int browser_id, const char* extension_id, void* context);
++  void (*resized)(uint64_t popup_id, int width, int height, void* context);
++  void (*closed)(uint64_t popup_id, void* context);
++  // A key event the popup page did not handle (NSEvent*). Returns true when
++  // the embedder consumed it.
++  bool (*unhandled_key)(uint64_t popup_id, void* ns_event, void* context);
++} cef_crack_extension_popup_handler_v1;
++}
++
++namespace crack_extension_popup {
++
++// Defined beside ExtensionPopup::ShowPopup (chrome/browser/ui/views/extensions).
++using Interceptor = bool (*)(BrowserWindowInterface* browser,
++                             std::unique_ptr<extensions::ExtensionViewHost>& host,
++                             PopupShowAction show_action,
++                             ShowPopupCallback& callback);
++void SetInterceptor(Interceptor interceptor);
++
++struct Handler {
++  cef_crack_extension_popup_handler_v1 functions = {};
++  void* context = nullptr;
++};
++
++Handler& CurrentHandler() {
++  static Handler handler;
++  return handler;
++}
++
++class Popup;
++std::map<uint64_t, Popup*>& AllPopups() {
++  static base::NoDestructor<std::map<uint64_t, Popup*>> popups;
++  return *popups;
++}
++
++uint64_t NextPopupID() {
++  static uint64_t next = 0;
++  return ++next;
++}
++
++int BrowserIDFor(BrowserWindowInterface* browser) {
++  TabStripModel* tabs = browser ? browser->GetTabStripModel() : nullptr;
++  content::WebContents* active = tabs ? tabs->GetActiveWebContents() : nullptr;
++  auto cef = active ? CefBrowserHostBase::GetBrowserForContents(active) : nullptr;
++  return cef ? cef->GetIdentifier() : 0;
++}
++
++class Popup : public extensions::ExtensionView,
++              public content::WebContentsObserver,
++              public extensions::ExtensionRegistryObserver {
++ public:
++  Popup(uint64_t id,
++        BrowserWindowInterface* browser,
++        std::unique_ptr<extensions::ExtensionViewHost> host,
++        PopupShowAction show_action,
++        ShowPopupCallback callback)
++      : id_(id),
++        browser_(browser),
++        browser_id_(BrowserIDFor(browser)),
++        host_(std::move(host)),
++        show_action_(show_action),
++        shown_callback_(std::move(callback)) {
++    AllPopups()[id_] = this;
++    host_->set_view(this);
++    // ExtensionPopup: boost the page while the user waits for its first load.
++    if (!host_->has_loaded_once()) {
++      withheld_from_view_ =
++          performance_manager::PageLiveStateDecorator::MarkWithheldFromView(
++              host_->host_contents());
++    }
++    // A popup in a views::WebView takes its colors from the widget; here the
++    // owning browser's (unshown) widget supplies the same theme.
++    if (BrowserView* view = BrowserView::GetBrowserViewForBrowser(browser_)) {
++      if (views::Widget* widget = view->GetWidget())
++        host_->host_contents()->SetColorProviderSource(widget);
++    }
++    // The base::Unretained() is safe: this object owns `host_`.
++    host_->SetCloseHandler(
++        base::BindOnce(&Popup::HandleCloseExtensionHost, base::Unretained(this)));
++    registry_observation_.Observe(
++        extensions::ExtensionRegistry::Get(host_->browser_context()));
++    // Observed for the popup's life: its main frame is swapped while the
++    // first navigation commits (auto-resize follows it, as views::WebView does).
++    Observe(host_->host_contents());
++    if (host_->has_loaded_once()) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&Popup::Show, weak_factory_.GetWeakPtr()));
++    }
++    // ExtensionViewViews does this when its WebView attaches the contents.
++    host_->CreateRendererSoon();
++  }
++
++  Popup(const Popup&) = delete;
++  Popup& operator=(const Popup&) = delete;
++
++  ~Popup() override {
++    AllPopups().erase(id_);
++    if (shown_callback_)
++      std::move(shown_callback_).Run(nullptr);
++    Observe(nullptr);
++    registry_observation_.Reset();
++    withheld_from_view_.reset();
++    // Destroying the host notifies ExtensionActionDelegateDesktop
++    // (OnExtensionHostDestroyed -> OnPopupClosed).
++    host_.reset();
++  }
++
++  // Asks the host to close (embedder window closed, or unloaded extension).
++  void RequestClose() {
++    if (host_ && !closing_)
++      host_->Close();
++  }
++
++  bool Focus() {
++    if (!host_ || !shown_)
++      return false;
++    host_->host_contents()->Focus();
++    return true;
++  }
++
++  // extensions::ExtensionView:
++  gfx::NativeView GetNativeView() override {
++    return host_->host_contents()->GetNativeView();
++  }
++
++  void ResizeDueToAutoResize(content::WebContents* web_contents,
++                             const gfx::Size& new_size) override {
++    size_ = new_size;
++    auto& handler = CurrentHandler();
++    if (shown_ && !closing_ && handler.functions.resized)
++      handler.functions.resized(id_, size_.width(), size_.height(), handler.context);
++  }
++
++  void RenderFrameCreated(content::RenderFrameHost* frame_host) override {
++    MaybeEnableAutoResize(frame_host);
++  }
++
++  bool HandleKeyboardEvent(content::WebContents* source,
++                           const input::NativeWebKeyboardEvent& event) override {
++    auto& handler = CurrentHandler();
++    NSEvent* ns_event = event.os_event.Get();
++    if (!ns_event || !handler.functions.unhandled_key)
++      return false;
++    return handler.functions.unhandled_key(id_, (__bridge void*)ns_event,
++                                           handler.context);
++  }
++
++  void OnLoaded() override {}
++
++  // content::WebContentsObserver:
++  void RenderFrameHostChanged(content::RenderFrameHost* old_host,
++                              content::RenderFrameHost* new_host) override {
++    MaybeEnableAutoResize(new_host);
++  }
++
++  void DocumentOnLoadCompletedInPrimaryMainFrame() override {
++    // As ExtensionPopup: show once the page has loaded and sized itself.
++    Show();
++  }
++
++  // extensions::ExtensionRegistryObserver:
++  void OnExtensionUnloaded(content::BrowserContext* browser_context,
++                           const extensions::Extension* extension,
++                           extensions::UnloadedExtensionReason reason) override {
++    if (host_ && extension->id() == host_->extension_id())
++      RequestClose();
++  }
++
++ private:
++  // views::WebView::MaybeEnableAutoResize with ExtensionPopup's bounds, for
++  // the primary main frame only (the first commit replaces the initial one).
++  void MaybeEnableAutoResize(content::RenderFrameHost* frame_host) {
++    if (!host_ || !frame_host ||
++        frame_host != host_->host_contents()->GetPrimaryMainFrame() ||
++        !frame_host->IsRenderFrameLive() || !frame_host->GetView())
++      return;
++    frame_host->GetView()->EnableAutoResize(extensions::kExtensionPopupMinSize,
++                                            extensions::kExtensionPopupMaxSize);
++  }
++
++  void Show() {
++    if (shown_ || closing_ || !host_)
++      return;
++    shown_ = true;
++    MaybeEnableAutoResize(host_->host_contents()->GetPrimaryMainFrame());
++    auto& handler = CurrentHandler();
++    NSView* view = host_->host_contents()->GetNativeView().GetNativeNSView();
++    if (!handler.functions.opened || !view) {
++      RequestClose();
++      return;
++    }
++    host_->host_contents()->WasShown();
++    withheld_from_view_.reset();
++    handler.functions.opened(id_, (__bridge void*)view, size_.width(),
++                             size_.height(), browser_id_,
++                             host_->extension_id().c_str(), handler.context);
++    if (closing_ || !host_)
++      return;
++    // ExtensionPopup::ShowBubble focuses the contents when first shown.
++    host_->host_contents()->Focus();
++    if (show_action_ == PopupShowAction::kShowAndInspect) {
++      DevToolsWindow::OpenDevToolsWindow(
++          host_->host_contents(), DevToolsToggleAction::ShowConsolePanel(),
++          DevToolsOpenedByAction::kContextMenuInspect);
++    }
++    if (shown_callback_)
++      std::move(shown_callback_).Run(host_.get());
++  }
++
++  void HandleCloseExtensionHost(extensions::ExtensionHost* host) {
++    if (closing_)
++      return;
++    closing_ = true;
++    auto& handler = CurrentHandler();
++    if (shown_ && handler.functions.closed)
++      handler.functions.closed(id_, handler.context);
++    // The close can come from the contents' own delegate (window.close());
++    // destroy the host afterwards, as ExtensionPopup's widget close does.
++    base::WeakPtr<Popup> weak = weak_factory_.GetWeakPtr();
++    if (base::message_pump_apple::IsHandlingSendEvent()) {
++      CFRunLoopPerformBlock(CFRunLoopGetCurrent(), kCFRunLoopDefaultMode, ^{
++        if (weak)
++          delete weak.get();
++      });
++      return;
++    }
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](base::WeakPtr<Popup> popup) {
++                         if (popup)
++                           delete popup.get();
++                       },
++                       weak));
++  }
++
++  const uint64_t id_;
++  raw_ptr<BrowserWindowInterface> browser_;
++  const int browser_id_;
++  std::unique_ptr<extensions::ExtensionViewHost> host_;
++  const PopupShowAction show_action_;
++  ShowPopupCallback shown_callback_;
++  gfx::Size size_;
++  bool shown_ = false;
++  bool closing_ = false;
++  std::unique_ptr<
++      performance_manager::PageLiveStateDecorator::ScopedWithheldFromView>
++      withheld_from_view_;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      registry_observation_{this};
++  base::WeakPtrFactory<Popup> weak_factory_{this};
++};
++
++bool Intercept(BrowserWindowInterface* browser,
++               std::unique_ptr<extensions::ExtensionViewHost>& host,
++               PopupShowAction show_action,
++               ShowPopupCallback& callback) {
++  if (!CurrentHandler().functions.opened || !host)
++    return false;
++  // Owned by AllPopups(); deleted after its host closes.
++  new Popup(NextPopupID(), browser, std::move(host), show_action,
++            std::move(callback));
++  return true;
++}
++
++}  // namespace crack_extension_popup
++
++// Installs (or, with a null handler, removes) the embedder's popup host.
++extern "C" CEF_EXPORT bool cef_crack_extension_popup_set_handler_v1(
++    const cef_crack_extension_popup_handler_v1* functions, void* context) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto& handler = crack_extension_popup::CurrentHandler();
++  if (!functions || !functions->opened || !functions->closed) {
++    handler = {};
++    crack_extension_popup::SetInterceptor(nullptr);
++    return true;
++  }
++  handler.functions = *functions;
++  handler.context = context;
++  crack_extension_popup::SetInterceptor(&crack_extension_popup::Intercept);
++  return true;
++}
++
++extern "C" CEF_EXPORT void cef_crack_extension_popup_close_v1(uint64_t popup_id) {
++  CEF_REQUIRE_UIT_RETURN_VOID();
++  auto& all = crack_extension_popup::AllPopups();
++  if (auto it = all.find(popup_id); it != all.end())
++    it->second->RequestClose();
++}
++
++extern "C" CEF_EXPORT bool cef_crack_extension_popup_focus_v1(uint64_t popup_id) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto& all = crack_extension_popup::AllPopups();
++  auto it = all.find(popup_id);
++  return it != all.end() && it->second->Focus();
++}
++
++namespace crack_extension_action {
++
++// The page and the toolbar action model of `extension_id` in its browser
++// window, or null when either is unavailable.
++ToolbarActionViewModel* ActionFor(int browser_id,
++                                  const char* extension_id,
++                                  content::WebContents** contents_out) {
++  if (!extension_id || !*extension_id)
++    return nullptr;
++  auto cef = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  content::WebContents* contents = cef ? cef->GetWebContents() : nullptr;
++  if (!contents)
++    return nullptr;
++  BrowserWindowInterface* browser =
++      extensions::browser_window_util::GetBrowserForTabContents(*contents);
++  if (!browser)
++    return nullptr;
++  ExtensionsContainer* container = ExtensionsContainer::From(*browser);
++  ToolbarActionViewModel* action =
++      container ? container->GetActionForId(extension_id) : nullptr;
++  if (action && contents_out)
++    *contents_out = contents;
++  return action;
++}
++
++using Updated = void (*)(uint64_t subscription_id, void* context);
++
++// One embedder subscription to an action's state for one page: Arc's
++// ToolbarActionDetailsResolver keyed by (extension, browser).
++struct Subscription {
++  uint64_t id = 0;
++  std::string extension_id;
++  raw_ptr<Profile> profile = nullptr;
++  Updated updated = nullptr;
++  void* context = nullptr;
++  base::CallbackListSubscription icon;
++};
++
++std::map<uint64_t, std::unique_ptr<Subscription>>& AllSubscriptions() {
++  static base::NoDestructor<std::map<uint64_t, std::unique_ptr<Subscription>>>
++      subscriptions;
++  return *subscriptions;
++}
++
++void Notify(uint64_t id) {
++  auto& all = AllSubscriptions();
++  auto it = all.find(id);
++  if (it != all.end() && it->second->updated)
++    it->second->updated(id, it->second->context);
++}
++
++// Arc's engine observes the same model event when a toolbar action's
++// state is updated:
++// badge, title, icon or enabled state changed for some page of the profile.
++class ModelObserver : public ToolbarActionsModel::Observer {
++ public:
++  explicit ModelObserver(Profile* profile) : profile_(profile) {
++    if (auto* model = ToolbarActionsModel::Get(profile))
++      observation_.Observe(model);
++  }
++
++  void OnToolbarActionUpdated(const ToolbarActionsModel::ActionId& id) override {
++    std::vector<uint64_t> ids;
++    for (auto& [sid, sub] : AllSubscriptions()) {
++      if (sub->profile == profile_ && sub->extension_id == id)
++        ids.push_back(sid);
++    }
++    for (uint64_t sid : ids)
++      Notify(sid);
++  }
++  void OnToolbarActionAdded(const ToolbarActionsModel::ActionId& id) override {
++    OnToolbarActionUpdated(id);
++  }
++  void OnToolbarActionRemoved(const ToolbarActionsModel::ActionId& id) override {
++    OnToolbarActionUpdated(id);
++  }
++  void OnToolbarModelInitialized() override {}
++  void OnToolbarPinnedActionsChanged() override {}
++  void OnToolbarActionsModelShutdown() override;
++
++ private:
++  raw_ptr<Profile> profile_;
++  base::ScopedObservation<ToolbarActionsModel, ToolbarActionsModel::Observer>
++      observation_{this};
++};
++
++std::map<Profile*, std::unique_ptr<ModelObserver>>& ModelObservers() {
++  static base::NoDestructor<std::map<Profile*, std::unique_ptr<ModelObserver>>>
++      observers;
++  return *observers;
++}
++
++void ModelObserver::OnToolbarActionsModelShutdown() {
++  Profile* profile = profile_;
++  observation_.Reset();
++  for (auto& [sid, sub] : AllSubscriptions()) {
++    if (sub->profile == profile) {
++      sub->profile = nullptr;
++      sub->icon = {};
++    }
++  }
++  ModelObservers().erase(profile);  // Deletes this.
++}
++
++}  // namespace crack_extension_action
++
++// Runs an extension's toolbar action for the page of `browser_id`, as a click
++// on its toolbar button does (the same path as DevTools Extensions.triggerAction,
++// without attaching a DevTools session). Returns false when the page, its
++// browser window or the action is unavailable.
++extern "C" CEF_EXPORT bool cef_crack_extension_action_run_v1(
++    int browser_id, const char* extension_id) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  ToolbarActionViewModel* action =
++      crack_extension_action::ActionFor(browser_id, extension_id, nullptr);
++  if (!action)
++    return false;
++  action->ExecuteUserAction(
++      ToolbarActionViewModel::InvocationSource::kToolbarButton);
++  return true;
++}
++
++// As in Arc's toolbar: the action's
++// GetIcon(page, 32 x 32) -- the icon with Chrome's
++// badge drawn into it --, GetAccessibleName, GetTooltip and IsEnabled for the
++// page. `sink` runs synchronously; `ns_image` (NSImage*) is only valid during
++// the call and is null when the action has no icon. Returns false when the
++// page or the action is unavailable.
++extern "C" CEF_EXPORT bool cef_crack_extension_action_details_v1(
++    int browser_id,
++    const char* extension_id,
++    void (*sink)(void* ns_image,
++                 const char* accessible_name,
++                 const char* tooltip_text,
++                 bool enabled,
++                 void* context),
++    void* context) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  content::WebContents* contents = nullptr;
++  ToolbarActionViewModel* action =
++      crack_extension_action::ActionFor(browser_id, extension_id, &contents);
++  if (!action || !sink)
++    return false;
++  ui::ImageModel model = action->GetIcon(contents, gfx::Size(32, 32));
++  gfx::Image image = model.IsImage() ? model.GetImage() : gfx::Image();
++  NSImage* ns_image = image.IsEmpty() ? nil : image.ToNSImage();
++  std::string name = base::UTF16ToUTF8(action->GetAccessibleName(contents));
++  std::string tooltip = base::UTF16ToUTF8(action->GetTooltip(contents));
++  sink((__bridge void*)ns_image, name.c_str(), tooltip.c_str(),
++       action->IsEnabled(contents), context);
++  return true;
++}
++
++// Calls `updated` whenever the action's details for the page of `browser_id`
++// may have changed (model updates for the extension in that page's profile and
++// icon loads). Returns 0 when the page or the action is unavailable.
++extern "C" CEF_EXPORT uint64_t cef_crack_extension_action_subscribe_v1(
++    int browser_id,
++    const char* extension_id,
++    void (*updated)(uint64_t subscription_id, void* context),
++    void* context) {
++  CEF_REQUIRE_UIT_RETURN(0);
++  content::WebContents* contents = nullptr;
++  ToolbarActionViewModel* action =
++      crack_extension_action::ActionFor(browser_id, extension_id, &contents);
++  if (!action || !updated)
++    return 0;
++  static uint64_t next = 0;
++  auto sub = std::make_unique<crack_extension_action::Subscription>();
++  sub->id = ++next;
++  sub->extension_id = extension_id;
++  sub->profile = Profile::FromBrowserContext(contents->GetBrowserContext());
++  sub->updated = updated;
++  sub->context = context;
++  uint64_t id = sub->id;
++  sub->icon = action->RegisterIconUpdateObserver(
++      base::BindRepeating(&crack_extension_action::Notify, id));
++  auto& observers = crack_extension_action::ModelObservers();
++  if (!observers.contains(sub->profile.get())) {
++    observers.emplace(sub->profile.get(),
++                      std::make_unique<crack_extension_action::ModelObserver>(
++                          sub->profile.get()));
++  }
++  crack_extension_action::AllSubscriptions().emplace(id, std::move(sub));
++  return id;
++}
++
++extern "C" CEF_EXPORT void cef_crack_extension_action_unsubscribe_v1(
++    uint64_t subscription_id) {
++  CEF_REQUIRE_UIT_RETURN_VOID();
++  crack_extension_action::AllSubscriptions().erase(subscription_id);
++}
++
++namespace crack_extension_shortcuts {
++// Defined beside ExtensionKeybindingRegistryViews.
++void SetEmbedderHandles(bool handles);
++}  // namespace crack_extension_shortcuts
++
++// While `handled`, Chrome's window focus managers no longer run extension
++// keyboard shortcuts (ExtensionKeybindingRegistryViews and the toolbar action
++// delegates report CanHandleAccelerators() false); the embedder runs them with
++// cef_crack_extension_command_key_v1 after the page and its own menu. Checked
++// when a key arrives, so it can be set at any time.
++extern "C" CEF_EXPORT void cef_crack_extension_command_set_handled_v1(
++    bool handled) {
++  CEF_REQUIRE_UIT_RETURN_VOID();
++  crack_extension_shortcuts::SetEmbedderHandles(handled);
++}
++
++// Extension keyboard shortcuts. Arc runs them in its engine, not in
++// its Swift key bindings: a key the page left alone goes first to the main
++// menu (performKeyEquivalent:), then to the window's own
++// ExtensionKeybindingRegistry. Nothing runs while shortcut handling is
++// suspended; otherwise an
++// extension whose toolbar action has that active `_execute_action` key runs the
++// action through ExtensionActionViewModel::ExecuteUserAction (the
++// call its toolbar action also makes); else the registry's named commands
++// (CommandService ACTIVE / REGULAR) fire through ExecuteCommands,
++// i.e. commands.onCommand for extensions listening to it. The embedder keeps
++// the menu step and calls this last. `ns_event` is the page's unhandled
++// NSEvent. With `execute` false nothing runs and the result says what would.
++// Returns 0 (not an extension shortcut, or nothing ran), 1 (an action) or 2 (a
++// named command).
++extern "C" CEF_EXPORT int cef_crack_extension_command_key_v1(int browser_id,
++                                                             void* ns_event,
++                                                             bool execute) {
++  CEF_REQUIRE_UIT_RETURN(0);
++  NSEvent* event = (__bridge NSEvent*)ns_event;
++  if (![event isKindOfClass:NSEvent.class] ||
++      (event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp)) {
++    return 0;
++  }
++  auto cef = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  content::WebContents* contents = cef ? cef->GetWebContents() : nullptr;
++  BrowserWindowInterface* browser =
++      contents
++          ? extensions::browser_window_util::GetBrowserForTabContents(*contents)
++          : nullptr;
++  if (!browser)
++    return 0;
++  Profile* profile = browser->GetProfile();
++  auto* window_registry = ExtensionKeybindingRegistryViews::From(browser);
++  // chrome://extensions/shortcuts suspends handling through the global
++  // registry, which forwards only to the registry of its active window; this
++  // window's Chrome frame is never shown, so both are checked.
++  auto* global_registry =
++      extensions::ExtensionCommandsGlobalRegistry::Get(profile);
++  if ((global_registry && global_registry->shortcut_handling_suspended()) ||
++      (window_registry && window_registry->shortcut_handling_suspended())) {
++    return 0;
++  }
++  const ui::Accelerator accelerator = ui::GetAcceleratorFromNativeWebKeyboardEvent(
++      input::NativeWebKeyboardEvent(base::apple::OwnedNSEvent(event)));
++
++  ExtensionsContainer* container = ExtensionsContainer::From(*browser);
++  auto* command_service = extensions::CommandService::Get(profile);
++  if (container && command_service) {
++    for (const auto& extension :
++         extensions::ExtensionRegistry::Get(profile)->enabled_extensions()) {
++      const auto* info =
++          extensions::ActionInfo::GetExtensionActionInfo(extension.get());
++      ToolbarActionViewModel* action =
++          info ? container->GetActionForId(extension->id()) : nullptr;
++      extensions::Command command;
++      if (!action ||
++          !command_service->GetExtensionActionCommand(
++              extension->id(), info->type,
++              extensions::CommandService::ACTIVE, &command, nullptr) ||
++          command.accelerator() != accelerator) {
++        continue;
++      }
++      if (execute) {
++        action->ExecuteUserAction(
++            ToolbarActionViewModel::InvocationSource::kToolbarButton);
++      }
++      return 1;
++    }
++  }
++
++  if (!window_registry || !window_registry->IsAcceleratorRegistered(accelerator))
++    return 0;
++  if (!execute)
++    return 2;
++  return window_registry->AcceleratorPressed(accelerator) ? 2 : 0;
++}
+diff --git a/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc b/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
+--- a/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
+@@ -20,6 +20,17 @@
+ 
+ using extensions::ActionInfo;
+ 
++// Defined beside ExtensionPopup::ShowPopup: true while an embedder hosts popups.
++namespace crack_extension_popup {
++bool IsActive();
++}  // namespace crack_extension_popup
++
++// Defined beside ExtensionKeybindingRegistryViews: true while an embedder runs
++// extension keyboard shortcuts itself.
++namespace crack_extension_shortcuts {
++bool EmbedderHandles();
++}  // namespace crack_extension_shortcuts
++
+ ExtensionActionDelegateDesktop::ExtensionActionDelegateDesktop(
+     BrowserWindowInterface* browser,
+     ExtensionsContainer* extensions_container,
+@@ -58,6 +69,15 @@ void ExtensionActionDelegateDesktop::DoTriggerPopup(
+   popup_host_observation_.Observe(popup_host_.get());
+   extensions_container_views_->SetPopupOwner(model_);
+ 
++  // Crack: the embedder shows the popup in its own window and the toolbar is
++  // never shown, so there is nothing to pop the action out into. The pop-out
++  // queues the show behind a layout animation of that unshown toolbar, which
++  // never runs; show the popup directly (Arc has no Chrome toolbar either).
++  if (crack_extension_popup::IsActive()) {
++    ShowPopup(std::move(host), show_action, by_user, std::move(callback));
++    return;
++  }
++
+   extensions_container_views_->PopOutAction(
+       model_->GetId(),
+       base::BindOnce(&ExtensionActionDelegateDesktop::ShowPopup,
+@@ -211,6 +231,12 @@ bool ExtensionActionDelegateDesktop::AcceleratorPressed(
+ }
+ 
+ bool ExtensionActionDelegateDesktop::CanHandleAccelerators() const {
++  // Crack: the embedder runs the action's shortcut after the page and its menu
++  // (Arc's engine registers it with its own window registry, not a focus
++  // manager).
++  if (crack_extension_shortcuts::EmbedderHandles()) {
++    return false;
++  }
+   return model_->CanHandleAccelerators();
+ }
+ 
+diff --git a/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc b/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc
+--- a/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc
++++ b/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc
+@@ -17,6 +17,22 @@
+ 
+ DEFINE_USER_DATA(ExtensionKeybindingRegistryViews);
+ 
++// Crack: while an embedder runs extension keyboard shortcuts itself (after the
++// page and its own menu, the order of Arc's engine, whose window
++// registry never registers them with a focus manager), Chrome's window focus
++// managers leave them alone. Set by cef_crack_extension_command_set_handled_v1.
++namespace crack_extension_shortcuts {
++namespace {
++bool g_embedder_handles = false;
++}  // namespace
++bool EmbedderHandles() {
++  return g_embedder_handles;
++}
++void SetEmbedderHandles(bool handles) {
++  g_embedder_handles = handles;
++}
++}  // namespace crack_extension_shortcuts
++
+ ExtensionKeybindingRegistryViews::ExtensionKeybindingRegistryViews(
+     Profile* profile,
+     TabListInterface* tab_list_interface,
+@@ -95,7 +111,7 @@ bool ExtensionKeybindingRegistryViews::AcceleratorPressed(
+ }
+ 
+ bool ExtensionKeybindingRegistryViews::CanHandleAccelerators() const {
+-  return true;
++  return !crack_extension_shortcuts::EmbedderHandles();
+ }
+ 
+ void ExtensionKeybindingRegistryViews::OnHostActivationChanged(bool active) {
+diff --git a/chrome/browser/ui/views/extensions/extension_popup.cc b/chrome/browser/ui/views/extensions/extension_popup.cc
+--- a/chrome/browser/ui/views/extensions/extension_popup.cc
++++ b/chrome/browser/ui/views/extensions/extension_popup.cc
+@@ -55,6 +55,27 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
+   return g_last_popup_for_testing;
+ }
+ 
++// Crack: an embedder may take the popup's host instead of this bubble, the way
++// Arc's engine hands the popup WebContents to a window of Arc's own
++// instead of showing Chrome's bubble.
++// The interceptor takes `host` and `callback` when it returns true.
++namespace crack_extension_popup {
++using Interceptor = bool (*)(BrowserWindowInterface* browser,
++                             std::unique_ptr<extensions::ExtensionViewHost>& host,
++                             PopupShowAction show_action,
++                             ShowPopupCallback& callback);
++Interceptor& CurrentInterceptor() {
++  static Interceptor interceptor = nullptr;
++  return interceptor;
++}
++void SetInterceptor(Interceptor interceptor) {
++  CurrentInterceptor() = interceptor;
++}
++bool IsActive() {
++  return CurrentInterceptor() != nullptr;
++}
++}  // namespace crack_extension_popup
++
+ // static
+ void ExtensionPopup::ShowPopup(
+     BrowserWindowInterface* browser,
+@@ -63,6 +84,10 @@ void ExtensionPopup::ShowPopup(
+     views::BubbleBorder::Arrow arrow,
+     PopupShowAction show_action,
+     ShowPopupCallback callback) {
++  if (auto interceptor = crack_extension_popup::CurrentInterceptor();
++      interceptor && interceptor(browser, host, show_action, callback)) {
++    return;
++  }
+   auto* popup = new ExtensionPopup(browser, std::move(host), anchor, arrow,
+                                    show_action, std::move(callback));
+   views::BubbleDialogDelegateView::CreateBubble(popup);
+diff --git a/extensions/browser/extension_action.cc b/extensions/browser/extension_action.cc
+--- a/extensions/browser/extension_action.cc
++++ b/extensions/browser/extension_action.cc
+@@ -71,11 +71,14 @@ bool HasValue(const std::map<int, T>& map, ExtensionAction::TabID tab_id) {
+ 
+ // static
+ // LINT.IfChange(ActionIconSize)
++// Crack: Arc's engine returns 32 here (the value is read
++// twice by IconWithBadgeImageSource::Draw), so action icons fill the 32 x 32
++// canvas its toolbar items request instead of a centred 16 dp icon.
+ extension_misc::ExtensionIcons ExtensionAction::ActionIconSize() {
+ #if BUILDFLAG(IS_ANDROID)
+   return extension_misc::EXTENSION_ICON_MINI;
+ #else
+-  return extension_misc::EXTENSION_ICON_BITTY;
++  return extension_misc::EXTENSION_ICON_SMALL;
+ #endif
+ }
+ // LINT.ThenChange(/extensions/browser/icon_util.cc:ActionIconSize)
+diff --git a/extensions/browser/icon_util.cc b/extensions/browser/icon_util.cc
+--- a/extensions/browser/icon_util.cc
++++ b/extensions/browser/icon_util.cc
+@@ -23,7 +23,9 @@ namespace extensions {
+ #if BUILDFLAG(IS_ANDROID)
+ constexpr int kActionIconSize = extension_misc::EXTENSION_ICON_MINI;
+ #else
+-constexpr int kActionIconSize = extension_misc::EXTENSION_ICON_BITTY;
++// Crack: 32 as in Arc, whose engine compares the width with 10 x 32 and
++// divides it by 32, matching ActionIconSize().
++constexpr int kActionIconSize = extension_misc::EXTENSION_ICON_SMALL;
+ #endif
+ // LINT.ThenChange(/extensions/browser/extension_action.cc:ActionIconSize)
+ 

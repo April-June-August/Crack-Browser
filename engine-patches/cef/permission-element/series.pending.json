@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "permission-element.patch",
+  "patch_sha256": "8c23b0a08abdd61e2d2ed26a98c99b2ecfe7b6984940e6cc723fd0abf5b1cb65",
+  "files": [
+    {
+      "path": "cef/libcef/browser/permission_prompt.cc",
+      "before": "c6b45cd05e108cf16e6b3cf8ffad2e5cd282e5bc038e953977a21f9eb0b96b3f",
+      "after": "04e3b82e3ce50363fbd24850b574e7e846dc0e41e8200c4e6ef038acd5bbcb77"
+    }
+  ]
+}

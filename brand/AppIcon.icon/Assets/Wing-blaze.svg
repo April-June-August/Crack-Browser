@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<g transform="translate(512 512) scale(1.07) translate(-571 -512)"><defs><linearGradient id="ink" x1="18%" y1="0%" x2="76%" y2="100%"><stop stop-color="#FFF1CE"/><stop offset="1" stop-color="#F6DBA3"/></linearGradient></defs><path d="M 464 451 C 440 477 406 491 373 506 L 360 538 C 397 527 450 500 474 463 Q 485 444 477 443 Q 473 442 464 451 Z M 425 526 C 408 538 387 548 365 555 L 360 570 C 383 564 411 551 430 534 Q 437 526 432 524 Z" fill="url(#ink)" fill-rule="evenodd"/></g>
+</svg>

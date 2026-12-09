@@ -1,0 +1,113 @@
+--- a/libcef/browser/chrome/chrome_browser_host_impl.cc
++++ b/libcef/browser/chrome/chrome_browser_host_impl.cc
+@@ -23,10 +23,41 @@
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/common/pref_names.h"
++#include "content/public/browser/web_contents.h"
+ 
+ // static
+ CefRefPtr<ChromeBrowserHostImpl> ChromeBrowserHostImpl::Create(
+     const CefBrowserCreateParams& params) {
++  // Crack-only creation transport. WebContents::Clone retains the native history,
++  // storage namespace and opener semantics. Cloning into this new Views Browser
++  // avoids Chrome's DuplicateTab command creating a separate stock popup window.
++  // The browser caller supplies this dictionary; web content cannot request it.
++  std::unique_ptr<content::WebContents> cloned_contents;
++  constexpr char kCloneSourceKey[] = "crackCloneSourceBrowserID";
++  if (params.extra_info && params.extra_info->HasKey(kCloneSourceKey)) {
++    CEF_REQUIRE_UIT_RETURN(nullptr);
++    if (params.extra_info->GetType(kCloneSourceKey) != VTYPE_INT ||
++        params.extra_info->GetInt(kCloneSourceKey) <= 0 || !params.url.empty()) {
++      LOG(ERROR) << "Crack clone creation requires a source browser ID and empty URL";
++      return nullptr;
++    }
++    auto source = CefBrowserHostBase::GetBrowserForBrowserId(
++        params.extra_info->GetInt(kCloneSourceKey));
++    auto* contents = source ? source->GetWebContents() : nullptr;
++    if (!source || !source->IsValid() || !source->IsChromeStyle() ||
++        !contents || contents->IsBeingDestroyed() ||
++        contents->GetBrowserContext() !=
++            CefRequestContextImpl::GetProfile(params.request_context)) {
++      LOG(ERROR) << "Crack clone source is unavailable or belongs to another context";
++      return nullptr;
++    }
++    cloned_contents = contents->Clone();
++    if (!cloned_contents) {
++      LOG(ERROR) << "Crack native WebContents clone failed";
++      return nullptr;
++    }
++  }
++
+   auto browser = CreateBrowser(params, std::nullopt);
+ 
+   GURL url = url_util::MakeGURL(params.url, /*fixup=*/true);
+@@ -41,8 +72,18 @@
+   // Add a new tab. This will indirectly create a new tab WebContents and
+   // call ChromeBrowserDelegate::OnWebContentsCreated to create the associated
+   // ChromeBrowserHostImpl.
+-  chrome::AddTabAt(browser, url, /*index=*/TabStripModel::kNoTab,
+-                   /*foreground=*/true);
++  if (cloned_contents) {
++    // Browser::SetAsDelegate creates the destination's normal CEF host/client
++    // association. Do not load a URL or move history here. The application will
++    // issue Back/Forward only after committing its new sidebar tab.
++    browser->tab_strip_model()->AddWebContents(
++        std::move(cloned_contents), /*index=*/TabStripModel::kNoTab,
++        ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
++        AddTabTypes::ADD_ACTIVE);
++  } else {
++    chrome::AddTabAt(browser, url, /*index=*/TabStripModel::kNoTab,
++                     /*foreground=*/true);
++  }
+ 
+   // The new tab WebContents.
+   auto web_contents = browser->tab_strip_model()->GetActiveWebContents();
+--- a/libcef/browser/devtools/devtools_controller.cc
++++ b/libcef/browser/devtools/devtools_controller.cc
+@@ -363,6 +363,27 @@
+   // first-mouse handling (among other Chromium debugger-dependent policies).
+   // Observers can receive our results without an agent; attach only for actual
+   // protocol requests below. Keep the ordinary DevTools path unchanged.
++
++  // Capability negotiation prevents an older engine from ignoring the clone
++  // creation dictionary and silently creating an empty ordinary browser.
++  if (message.find("CrackHistory.") != std::string_view::npos) {
++    auto request = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
++    if (request) {
++      const std::string* method = request->FindString("method");
++      auto id = request->FindInt("id");
++      if (method && id && *method == "CrackHistory.capabilities") {
++        base::DictValue response;
++        response.Set("id", *id);
++        base::DictValue result;
++        result.Set("webContentsClone", 1);
++        response.Set("result", std::move(result));
++        std::string wire;
++        base::JSONWriter::Write(response, &wire);
++        DispatchProtocolMessage(nullptr, base::as_bytes(base::span(wire)));
++        return true;
++      }
++    }
++  }
+ 
+   // End only Crack's one-shot protocol client after its last result/timeout.
+   // This leaves independently attached DevTools frontends and remote clients
+--- a/libcef/browser/views/browser_view_impl.cc
++++ b/libcef/browser/views/browser_view_impl.cc
+@@ -331,7 +331,14 @@
+     // hierarchy.
+     pending_browser_create_params_->browser_view = this;
+ 
+-    CefBrowserHostBase::Create(*pending_browser_create_params_);
++    auto created = CefBrowserHostBase::Create(*pending_browser_create_params_);
++    if (!created) {
++      // Crack native clone validation can reject a stale source or another
++      // BrowserContext. Leave GetBrowser() null so the caller can close this
++      // unshown window and report creation failure, without an empty fallback.
++      pending_browser_create_params_.reset(nullptr);
++      return;
++    }
+     DCHECK(browser_);
+ 
+     pending_browser_create_params_.reset(nullptr);

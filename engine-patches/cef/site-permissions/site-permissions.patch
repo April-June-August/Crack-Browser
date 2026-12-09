@@ -1,0 +1,330 @@
+diff --git a/cef/libcef/browser/permission_prompt.cc b/cef/libcef/browser/permission_prompt.cc
+--- a/cef/libcef/browser/permission_prompt.cc
++++ b/cef/libcef/browser/permission_prompt.cc
+@@ -4,10 +4,24 @@
+ 
+ #include "cef/libcef/browser/permission_prompt.h"
+ 
++#include <map>
++
++#include "base/auto_reset.h"
++#include "base/command_line.h"
++#include "base/json/json_writer.h"
+ #include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/notreached.h"
+ #include "cef/libcef/browser/browser_host_base.h"
++#include "cef/libcef/browser/setting_helper.h"
++#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/content_settings/core/browser/content_settings_registry.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/custom_handlers/register_protocol_handler_permission_request.h"
++#include "content/public/browser/web_contents.h"
++#include "url/origin.h"
+ #include "chrome/browser/ui/permission_bubble/permission_prompt.h"
+ #include "components/permissions/permission_request.h"
+ #include "components/permissions/resolvers/permission_prompt_options.h"
+@@ -18,13 +32,32 @@
+ 
+ uint64_t g_next_prompt_id = 0;
+ 
++// Private Crack API; public CEF callback/wrapper ABI is unchanged.
++bool UsesCrackSitePermissions() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      "crack-native-site-permissions");
++}
++
++struct PromptSnapshot {
++  uint64_t id;
++  std::string json;
++};
++const PromptSnapshot* current_snapshot = nullptr;
++
++using AcceptOnceCallback = base::RepeatingCallback<bool()>;
++auto& AcceptOnceCallbacks() {
++  static base::NoDestructor<std::map<std::pair<int, uint64_t>, AcceptOnceCallback>>
++      callbacks;
++  return *callbacks;
++}
++
+ using DelegateCallback =
+-    base::OnceCallback<void(cef_permission_request_result_t)>;
++    base::OnceCallback<void(cef_permission_request_result_t, bool /*once*/)>;
+ 
+ class CefPermissionPromptCallbackImpl : public CefPermissionPromptCallback {
+  public:
+   using CallbackType = base::OnceCallback<void(cef_permission_request_result_t,
+-                                               bool /*notify_delegate*/)>;
++                                               bool /*notify_delegate*/, bool /*once*/)>;
+ 
+   explicit CefPermissionPromptCallbackImpl(CallbackType&& callback)
+       : callback_(std::move(callback)) {}
+@@ -40,10 +73,23 @@
+   ~CefPermissionPromptCallbackImpl() override = default;
+ 
+   void Continue(cef_permission_request_result_t result) override {
++    ContinueInternal(result, false);
++  }
++
++  bool AcceptOnce() {
++    CEF_REQUIRE_UIT();
++    if (callback_.is_null()) {
++      return false;
++    }
++    ContinueInternal(CEF_PERMISSION_RESULT_ACCEPT, true);
++    return true;
++  }
++
++  void ContinueInternal(cef_permission_request_result_t result, bool once) {
+     if (CEF_CURRENTLY_ON_UIT()) {
+       if (!callback_.is_null()) {
+         auto callback = base::BindOnce(std::move(callback_), result,
+-                                       /*notify_delegate=*/true);
++                                       /*notify_delegate=*/true, once);
+         if (safe_to_run_sync_) {
+           std::move(callback).Run();
+         } else {
+@@ -52,8 +98,8 @@
+       }
+     } else {
+       CEF_POST_TASK(CEF_UIT,
+-                    base::BindOnce(&CefPermissionPromptCallbackImpl::Continue,
+-                                   this, result));
++                    base::BindOnce(&CefPermissionPromptCallbackImpl::ContinueInternal,
++                                   this, result, once));
+     }
+   }
+ 
+@@ -83,9 +129,9 @@
+   CefPermissionPrompt& operator=(const CefPermissionPrompt&) = delete;
+ 
+   // Expect to be destroyed (and the UI needs to go) when:
+-  // 1. A navigation happens, tab/webcontents is being closed; with the current
+-  //    GetTabSwitchingBehavior() implementation, this instance survives the tab
+-  //    being backgrounded.
++  // 1. A navigation happens or the tab/WebContents is being closed.
++  //    Crack also destroys the prompt when backgrounding the tab, keeping
++  //    Chromium's pending request intact until the tab becomes active.
+   // 2. The permission request is resolved (accept, deny, dismiss).
+   // 3. A higher priority request comes in.
+   ~CefPermissionPrompt() override {
+@@ -96,7 +142,7 @@
+       auto callback = callback_->Disconnect();
+       if (!callback.is_null()) {
+         std::move(callback).Run(CEF_PERMISSION_RESULT_IGNORE,
+-                                /*notify_delegate=*/false);
++                                /*notify_delegate=*/false, /*once=*/false);
+       }
+     }
+   }
+@@ -119,7 +165,9 @@
+   // PermissionPrompt methods:
+   bool UpdateAnchor() override { return true; }
+   TabSwitchingBehavior GetTabSwitchingBehavior() override {
+-    return TabSwitchingBehavior::kKeepPromptAlive;
++    return UsesCrackSitePermissions()
++               ? TabSwitchingBehavior::kDestroyPromptButKeepRequestPending
++               : TabSwitchingBehavior::kKeepPromptAlive;
+   }
+   permissions::PermissionPromptDisposition GetPromptDisposition()
+       const override {
+@@ -139,10 +187,12 @@
+   bool IsAskPrompt() const override { return true; }
+ 
+  private:
+-  // We don't expose AcceptThisTime() because it's a special case for
+-  // Geolocation (see DCHECK in PrefProvider::SetWebsiteSetting).
+-  void NotifyDelegate(cef_permission_request_result_t result) {
++  void NotifyDelegate(cef_permission_request_result_t result, bool once) {
+     const PromptOptions prompt_options(std::monostate{});
++    if (once) {
++      delegate_->AcceptThisTime(prompt_options);
++      return;
++    }
+     switch (result) {
+       case CEF_PERMISSION_RESULT_ACCEPT:
+         delegate_->Accept(prompt_options);
+@@ -176,8 +226,10 @@
+                    uint64_t prompt_id,
+                    DelegateCallback delegate_callback,
+                    cef_permission_request_result_t result,
+-                   bool notify_delegate) {
++                   bool notify_delegate,
++                   bool once) {
+   CEF_REQUIRE_UIT();
++  AcceptOnceCallbacks().erase({browser->GetIdentifier(), prompt_id});
+ 
+   if (auto client = browser->GetClient()) {
+     if (auto handler = client->GetPermissionHandler()) {
+@@ -188,7 +240,7 @@
+   if (notify_delegate) {
+     // Will be a no-op if this executes after the CefPermissionPrompt was
+     // destroyed.
+-    std::move(delegate_callback).Run(result);
++    std::move(delegate_callback).Run(result, once);
+   }
+ }
+ 
+@@ -270,6 +322,27 @@
+   return permissions;
+ }
+ 
++std::string BuildPromptSnapshot(permissions::PermissionPrompt::Delegate* delegate) {
++  base::DictValue payload;
++  payload.Set("embeddingOrigin", delegate->GetEmbeddingOrigin().spec());
++  base::ListValue items;
++  for (const auto& request : delegate->Requests()) {
++    base::DictValue item;
++    item.Set("type", static_cast<int>(GetCefRequestType(request->request_type())));
++    item.Set("origin", request->requesting_origin().spec());
++    if (request->request_type() ==
++        permissions::RequestType::kRegisterProtocolHandler) {
++      // The production producer for this type is the custom_handlers subclass.
++      item.Set("protocol", static_cast<
++          const custom_handlers::RegisterProtocolHandlerPermissionRequest&>(
++          *request).protocol_for_crack_prompt());
++    }
++    items.Append(std::move(item));
++  }
++  payload.Set("items", std::move(items));
++  return base::WriteJson(payload).value_or(std::string());
++}
++
+ std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPromptImpl(
+     content::WebContents* web_contents,
+     permissions::PermissionPrompt::Delegate* delegate,
+@@ -293,9 +366,22 @@
+ 
+         CefRefPtr<CefPermissionPromptCallbackImpl> callbackImpl(
+             new CefPermissionPromptCallbackImpl(std::move(callback)));
+-        bool handled = handler->OnShowPermissionPrompt(
+-            browser, prompt_id, delegate->GetRequestingOrigin().spec(),
+-            GetRequestedPermissions(delegate), callbackImpl.get());
++        bool handled = false;
++        const bool crack_prompt = UsesCrackSitePermissions();
++        if (crack_prompt && delegate->ReasonForUsingQuietUi().has_value()) {
++          // Resolve after Chromium has installed the prompt into its manager.
++          // Dismiss is distinct from an explicit denial or an ignored prompt.
++          handled = true;
++          callbackImpl->Continue(CEF_PERMISSION_RESULT_DISMISS);
++        } else {
++          const PromptSnapshot snapshot{
++              prompt_id, crack_prompt ? BuildPromptSnapshot(delegate) : std::string()};
++          base::AutoReset<const PromptSnapshot*> scoped_snapshot(
++              &current_snapshot, crack_prompt ? &snapshot : nullptr);
++          handled = handler->OnShowPermissionPrompt(
++              browser, prompt_id, delegate->GetRequestingOrigin().spec(),
++              GetRequestedPermissions(delegate), callbackImpl.get());
++        }
+ 
+         if (callbackImpl->IsDisconnected() || handled) {
+           // Callback execution will be async.
+@@ -303,6 +389,12 @@
+               << "Should return true from OnShowPermissionPrompt when "
+                  "executing the callback";
+           *default_handling = false;
++          if (crack_prompt && !callbackImpl->IsDisconnected()) {
++            AcceptOnceCallbacks().emplace(
++                std::make_pair(browser->GetIdentifier(), prompt_id),
++                base::BindRepeating(&CefPermissionPromptCallbackImpl::AcceptOnce,
++                                    callbackImpl));
++          }
+           permission_prompt->AttachClientCallback(callbackImpl);
+           return permission_prompt;
+         } else {
+@@ -332,6 +424,79 @@
+ 
+ }  // namespace
+ 
++// Synchronous browser UI thread API. The pointer is valid only during the
++// matching OnShowPermissionPrompt invocation and must be copied by the caller.
++extern "C" CEF_EXPORT const char* cef_crack_site_permission_snapshot(
++    uint64_t prompt_id) {
++  CEF_REQUIRE_UIT();
++  return current_snapshot && current_snapshot->id == prompt_id
++             ? current_snapshot->json.c_str()
++             : nullptr;
++}
++
++extern "C" CEF_EXPORT bool cef_crack_site_permission_accept_once(
++    int browser_id, uint64_t prompt_id) {
++  CEF_REQUIRE_UIT();
++  auto it = AcceptOnceCallbacks().find({browser_id, prompt_id});
++  if (it == AcceptOnceCallbacks().end()) {
++    return false;
++  }
++  auto callback = it->second;  // Completion erases the map entry.
++  return callback.Run();
++}
++
++// 0: no quick-control row. Otherwise return the effective Allow/Block in
++// the low byte, with bit 8 set only for a user-modifiable origin rule.
++extern "C" CEF_EXPORT int cef_crack_site_permission_changed_setting(
++    int browser_id, const char* origin, int cef_type) {
++  CEF_REQUIRE_UIT();
++  if (!UsesCrackSitePermissions() || !origin || cef_type < 0 ||
++      cef_type >= CEF_CONTENT_SETTING_TYPE_NUM_VALUES) {
++    return 0;
++  }
++  const GURL requested(origin);
++  const auto site = url::Origin::Create(requested);
++  if (!requested.SchemeIsHTTPOrHTTPS() || site.opaque()) {
++    return 0;
++  }
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  auto* contents = browser ? browser->GetWebContents() : nullptr;
++  if (!contents ||
++      url::Origin::Create(contents->GetLastCommittedURL()) != site) {
++    return 0;
++  }
++  auto* map = HostContentSettingsMapFactory::GetForProfile(
++      Profile::FromBrowserContext(contents->GetBrowserContext()));
++  const auto type =
++      setting_helper::FromCefType(static_cast<cef_content_setting_types_t>(cef_type));
++  if (!map || !type) {
++    return 0;
++  }
++  const auto* registration =
++      content_settings::ContentSettingsRegistry::GetInstance()->Get(*type);
++  if (!registration) {
++    return 0;
++  }
++  content_settings::SettingInfo info;
++  const auto site_url = site.GetURL();
++  const auto value = map->GetContentSetting(site_url, site_url, *type, &info);
++  const bool explicit_rule =
++      info.primary_pattern.IsValid() && info.secondary_pattern.IsValid() &&
++      (info.primary_pattern != ContentSettingsPattern::Wildcard() ||
++       info.secondary_pattern != ContentSettingsPattern::Wildcard());
++  if (!explicit_rule ||
++      (value != CONTENT_SETTING_ALLOW && value != CONTENT_SETTING_BLOCK)) {
++    return 0;
++  }
++  return static_cast<int>(value) |
++         (info.source == content_settings::SettingSource::kUser &&
++                  registration->IsSettingValid(CONTENT_SETTING_ALLOW) &&
++                  registration->IsSettingValid(CONTENT_SETTING_BLOCK) &&
++                  map->CanSetNarrowestContentSetting(site_url, site_url, *type)
++              ? 0x100
++              : 0);
++}
++
+ void RegisterCreateCallback() {
+   SetCreatePermissionPromptFunction(&CreatePermissionPromptImpl);
+ }
+diff --git a/components/custom_handlers/register_protocol_handler_permission_request.h b/components/custom_handlers/register_protocol_handler_permission_request.h
+--- a/components/custom_handlers/register_protocol_handler_permission_request.h
++++ b/components/custom_handlers/register_protocol_handler_permission_request.h
+@@ -41,6 +41,10 @@
+ 
+   ~RegisterProtocolHandlerPermissionRequest() override;
+ 
++  const std::string& protocol_for_crack_prompt() const {
++    return handler_.protocol();
++  }
++
+  private:
+   // permissions::PermissionRequest:
+   bool IsDuplicateOf(

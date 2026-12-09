@@ -1,0 +1,70 @@
+--- a/libcef/browser/devtools/devtools_controller.cc
++++ b/libcef/browser/devtools/devtools_controller.cc
+@@ -5,6 +5,10 @@
+ #include "cef/libcef/browser/devtools/devtools_controller.h"
+ 
+ #include "base/functional/bind.h"
++#include "base/base64.h"
++#include "content/browser/renderer_host/render_widget_host_impl.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/image/image.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+ #include "cef/libcef/browser/devtools/devtools_util.h"
+@@ -359,6 +363,56 @@
+   // first-mouse handling (among other Chromium debugger-dependent policies).
+   // Observers can receive our results without an agent; attach only for actual
+   // protocol requests below. Keep the ordinary DevTools path unchanged.
++
++  // Viewport previews use the same native surface snapshot operation as
++  // Page.captureScreenshot, without creating a debugging session. The Swift
++  // owner retains its existing browser/URL/nonce and thumbnail-size checks.
++  if (message.find("CrackSnapshot.") != std::string_view::npos) {
++    auto request = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
++    if (request) {
++      const std::string* method = request->FindString("method");
++      auto id = request->FindInt("id");
++      if (method && id && *method == "CrackSnapshot.captureViewport") {
++        auto reply = base::BindOnce(
++            [](base::WeakPtr<CefDevToolsController> controller, int message_id,
++               base::DictValue result) {
++              if (!controller) return;
++              base::DictValue response;
++              response.Set("id", message_id);
++              response.Set("result", std::move(result));
++              std::string wire;
++              base::JSONWriter::Write(response, &wire);
++              controller->DispatchProtocolMessage(
++                  nullptr, base::as_bytes(base::span(wire)));
++            }, GetWeakPtr(), *id);
++        auto* contents = inspected_contents_.get();
++        auto* view = contents ? contents->GetRenderWidgetHostView() : nullptr;
++        if (!contents || contents->IsBeingDestroyed() || !view ||
++            contents->GetVisibility() == content::Visibility::HIDDEN) {
++          std::move(reply).Run(base::DictValue());
++          return true;
++        }
++        auto capturer = contents->IncrementCapturerCount(
++            gfx::Size(), /*stay_hidden=*/true, /*stay_awake=*/true,
++            /*is_activity=*/false);
++        auto* widget = static_cast<content::RenderWidgetHostImpl*>(
++            view->GetRenderWidgetHost());
++        widget->GetSnapshotFromBrowser(base::BindOnce(
++            [](base::ScopedClosureRunner capturer,
++               base::OnceCallback<void(base::DictValue)> reply,
++               const gfx::Image& image) {
++              base::DictValue result;
++              if (!image.IsEmpty()) {
++                auto png = gfx::PNGCodec::EncodeBGRASkBitmap(
++                    *image.ToSkBitmap(), /*discard_transparency=*/false);
++                if (png) result.Set("data", base::Base64Encode(*png));
++              }
++              std::move(reply).Run(std::move(result));
++            }, std::move(capturer), std::move(reply)), /*from_surface=*/true);
++        return true;
++      }
++    }
++  }
+ 
+   // Crack-only transport of Arc's native clear-site-data-and-reload operation.
+   // The caller cannot supply an origin, context, mask or reload target.

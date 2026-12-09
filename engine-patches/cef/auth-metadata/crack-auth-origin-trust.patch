@@ -1,0 +1,49 @@
+diff --git a/cef/libcef/browser/devtools/devtools_controller.cc b/cef/libcef/browser/devtools/devtools_controller.cc
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -12,6 +12,8 @@
+ #include "ui/gfx/image/image.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
++#include "net/base/is_potentially_trustworthy.h"
++#include "url/gurl.h"
+ #include "cef/libcef/browser/devtools/devtools_util.h"
+ #include "cef/libcef/browser/thread_util.h"
+ #include "content/public/browser/devtools_agent_host.h"
+@@ -378,6 +380,7 @@
+         base::DictValue result;
+         result.Set("webContentsClone", 1);
+         result.Set("nativeDialogs", 1);
++        result.Set("authTrust", 1);
+         response.Set("result", std::move(result));
+         std::string wire;
+         base::JSONWriter::Write(response, &wire);
+@@ -413,6 +416,28 @@
+       kinds.Append("credit-card-save");
+       kinds.Append("address-save");
+       result.Set("kinds", std::move(kinds));
++    } else if (*method == "CrackDialogs.originTrust") {
++      // Read-only metadata from Chromium's actual trustworthiness policy.
++      // No dialog broker, renderer execution, or DevTools agent is needed.
++      result.Set("version", 1);
++      const auto* params = request->FindDict("params");
++      const auto* origin = params ? params->FindString("originURL") : nullptr;
++      auto* contents = inspected_contents_.get();
++      if (!params || params->FindInt("version") != 1 || !origin) {
++        result.Set("error", "Invalid origin trust request");
++      } else if (!contents || contents->IsBeingDestroyed()) {
++        result.Set("error", "Source is not available");
++      } else {
++        const GURL origin_url(*origin);
++        if (!origin_url.is_valid() || origin_url.is_empty() ||
++            origin_url.has_username() || origin_url.has_password()) {
++          result.Set("error", "Invalid origin URL");
++        } else {
++          result.Set("originURL", *origin);
++          result.Set("isPotentiallyTrustworthy",
++                     net::IsUrlPotentiallyTrustworthy(origin_url));
++        }
++      }
+     } else {
+       auto* bridge = enabled
+           ? crack::NativeDialogBridge::GetOrCreate(inspected_contents_)

@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "disable-form-history.patch",
+  "patch_sha256": "5b1a0c992af5092eeaaf662dde263d2901f66b8816a14011909a74e078357526",
+  "files": [
+    {
+      "path": "chrome/browser/autofill/autocomplete_history_manager_factory.cc",
+      "before": "d5a7968e89b7161fcce075c65561da0c85845498dcdab5f0d33344f71c982611",
+      "after": "d0e81fd658d3eff4825a543f31a4b9b1e287a1a097e2ed58ac9722b36a5c4485"
+    },
+    {
+      "path": "components/autofill/core/browser/webdata/autocomplete/autocomplete_table.cc",
+      "before": "a942e9436328eb2fd0427915764f43583f1f7fae51b10ea6d766c57986e7dc7e",
+      "after": "899207678f7f1c0ee5546f3fb8d7a03fcb5db5959379f8f6b273a90faaacda9f"
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+diff --git a/cef/libcef/browser/permission_prompt.cc b/cef/libcef/browser/permission_prompt.cc
+--- a/cef/libcef/browser/permission_prompt.cc
++++ b/cef/libcef/browser/permission_prompt.cc
+@@ -5,6 +5,7 @@
+ #include "cef/libcef/browser/permission_prompt.h"
+ 
+ #include <map>
++#include <vector>
+ 
+ #include "base/auto_reset.h"
+ #include "base/command_line.h"
+@@ -16,6 +17,7 @@
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/setting_helper.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/permissions/system/system_permission_settings.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/content_settings/core/browser/content_settings_registry.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+@@ -23,6 +25,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "url/origin.h"
+ #include "chrome/browser/ui/permission_bubble/permission_prompt.h"
++#include "components/permissions/embedded_permission_prompt_flow_model.h"
+ #include "components/permissions/permission_request.h"
+ #include "components/permissions/resolvers/permission_prompt_options.h"
+ 
+@@ -220,6 +223,75 @@
+   base::WeakPtrFactory<CefPermissionPrompt> weak_ptr_factory_{this};
+ };
+ 
++// The step of the permission element flow in which the browser needs a
++// permission from the operating system. Chrome's own prompt shows a waiting
++// screen at this step and asks the system right away. This object does the
++// same without a screen: the client's prompt asks whether a site may use a
++// capability and has nothing to ask here.
++class CrackSystemPermissionStep : public permissions::PermissionPrompt {
++ public:
++  explicit CrackSystemPermissionStep(Delegate* delegate)
++      : delegate_(delegate) {
++    DCHECK(delegate_);
++  }
++
++  CrackSystemPermissionStep(const CrackSystemPermissionStep&) = delete;
++  CrackSystemPermissionStep& operator=(const CrackSystemPermissionStep&) =
++      delete;
++
++  void RequestSystemPermissions() {
++    std::vector<ContentSettingsType> types;
++    for (const auto& request : delegate_->Requests()) {
++      types.push_back(request->GetContentSettingsType());
++    }
++    for (const ContentSettingsType type : types) {
++      system_permission_settings::Request(
++          type, base::BindOnce(&CrackSystemPermissionStep::OnSystemAnswered,
++                               weak_ptr_factory_.GetWeakPtr(), types));
++    }
++  }
++
++  // PermissionPrompt methods:
++  bool UpdateAnchor() override { return true; }
++  TabSwitchingBehavior GetTabSwitchingBehavior() override {
++    return TabSwitchingBehavior::kDestroyPromptAndIgnoreRequest;
++  }
++  permissions::PermissionPromptDisposition GetPromptDisposition()
++      const override {
++    return permissions::PermissionPromptDisposition::CUSTOM_MODAL_DIALOG;
++  }
++  std::optional<gfx::Rect> GetViewBoundsInScreen() const override {
++    return std::nullopt;
++  }
++  std::vector<permissions::ElementAnchoredBubbleVariant> GetPromptVariants()
++      const override {
++    return {};
++  }
++  std::optional<permissions::feature_params::PermissionElementPromptPosition>
++  GetPromptPosition() const override {
++    return std::nullopt;
++  }
++  bool IsAskPrompt() const override { return false; }
++
++ private:
++  void OnSystemAnswered(const std::vector<ContentSettingsType>& types) {
++    // The operating system can leave a question open. The flow continues once
++    // every permission of this step has an answer.
++    for (const ContentSettingsType type : types) {
++      if (system_permission_settings::CanPrompt(type)) {
++        return;
++      }
++    }
++    // Chromium works out the next step, which may delete this object.
++    delegate_->AdvanceOrFinalizeEmbeddedPromptFlow();
++  }
++
++  // |delegate_| is the PermissionRequestManager, which owns this object.
++  const raw_ptr<Delegate> delegate_;
++
++  base::WeakPtrFactory<CrackSystemPermissionStep> weak_ptr_factory_{this};
++};
++
+ // |notify_delegate| will be false if called from the CefPermissionPrompt
+ // destructor.
+ void ExecuteResult(CefRefPtr<CefBrowserHostBase> browser,
+@@ -356,6 +428,38 @@
+ 
+     if (auto client = browser->GetClient()) {
+       if (auto handler = client->GetPermissionHandler()) {
++        // The later steps of the permission element flow are not questions
++        // for the client's prompt. Answering one like the first question would
++        // decide the same requests a second time.
++        bool close_without_asking = false;
++        if (UsesCrackSitePermissions()) {
++          if (auto* flow = delegate->GetEmbeddedPromptFlowModel()) {
++            using Variant =
++                permissions::EmbeddedPermissionPromptFlowModel::Variant;
++            switch (flow->prompt_variant()) {
++              case Variant::kOsPrompt: {
++                auto step =
++                    std::make_unique<CrackSystemPermissionStep>(delegate);
++                step->RequestSystemPermissions();
++                *default_handling = false;
++                return step;
++              }
++              case Variant::kOsSystemSettings:
++              case Variant::kAdministratorGranted:
++              case Variant::kAdministratorDenied:
++                // The operating system or a policy has decided. The request
++                // ends as dismissed.
++                close_without_asking = true;
++                break;
++              case Variant::kUninitialized:
++              case Variant::kPreviouslyGranted:
++              case Variant::kAsk:
++              case Variant::kPreviouslyDenied:
++                break;
++            }
++          }
++        }
++
+         auto permission_prompt =
+             std::make_unique<CefPermissionPrompt>(delegate);
+ 
+@@ -368,7 +472,8 @@
+             new CefPermissionPromptCallbackImpl(std::move(callback)));
+         bool handled = false;
+         const bool crack_prompt = UsesCrackSitePermissions();
+-        if (crack_prompt && delegate->ReasonForUsingQuietUi().has_value()) {
++        if (crack_prompt && (close_without_asking ||
++                             delegate->ReasonForUsingQuietUi().has_value())) {
+           // Resolve after Chromium has installed the prompt into its manager.
+           // Dismiss is distinct from an explicit denial or an ignored prompt.
+           handled = true;

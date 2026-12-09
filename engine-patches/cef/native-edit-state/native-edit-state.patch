@@ -1,0 +1,110 @@
+diff --git a/cef/libcef/renderer/frame_impl.h b/cef/libcef/renderer/frame_impl.h
+--- a/cef/libcef/renderer/frame_impl.h
++++ b/cef/libcef/renderer/frame_impl.h
+@@ -99,6 +99,9 @@
+   // Private Crack protocol. No CEF C/C++ API or exported ABI changes.
+   bool HandleCraNativeEditMessage(const std::string& name,
+                                   const base::ListValue& arguments);
++  // Private Crack protocol: whether the native Undo and Redo commands would be
++  // handled now. Reads editor and plugin state only; never runs a command.
++  bool HandleCrackNativeEditStateMessage(const base::ListValue& arguments);
+ 
+   // Execute an action on the associated WebLocalFrame. This will queue the
+   // action if the JavaScript context is not yet created.
+diff --git a/cef/libcef/renderer/frame_impl.cc b/cef/libcef/renderer/frame_impl.cc
+--- a/cef/libcef/renderer/frame_impl.cc
++++ b/cef/libcef/renderer/frame_impl.cc
+@@ -42,9 +42,13 @@
+ #include "third_party/blink/public/web/blink.h"
+ #include "third_party/blink/public/web/web_document.h"
+ #include "third_party/blink/public/web/web_document_loader.h"
++#include "third_party/blink/public/web/web_element.h"
+ #include "third_party/blink/public/web/web_frame_content_dumper.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_navigation_control.h"
++#include "third_party/blink/public/web/web_plugin.h"
++#include "third_party/blink/public/web/web_plugin_container.h"
++#include "third_party/blink/public/web/web_plugin_document.h"
+ #include "third_party/blink/public/web/web_script_source.h"
+ #include "third_party/blink/public/web/web_view.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+@@ -833,6 +837,9 @@
+     const std::string& name,
+     const base::ListValue& arguments) {
+   CEF_REQUIRE_RT_RETURN(false);
++  if (name == "Crack.NativeEdit.State.v1") {
++    return HandleCrackNativeEditStateMessage(arguments);
++  }
+   const bool probe = name == "Crack.NativeEdit.Probe.v1";
+   if (!probe && name != "Crack.NativeEdit.Execute.v1") {
+     return false;
+@@ -909,6 +916,69 @@
+     return true;
+   }
+   reply("Crack.NativeEdit.Result.v1", true, handled);
++  return true;
++}
++
++bool CefFrameImpl::HandleCrackNativeEditStateMessage(
++    const base::ListValue& arguments) {
++  // Reserved malformed messages are consumed without reading any state.
++  if (arguments.size() != 5u || !arguments[0].is_int() ||
++      arguments[0].GetInt() != 1 || !arguments[1].is_string() ||
++      arguments[1].GetString().empty() || !arguments[2].is_int() ||
++      !arguments[3].is_string() || !arguments[4].is_string()) {
++    return true;
++  }
++  if (!frame_ || !browser_ ||
++      arguments[2].GetInt() != browser_->GetIdentifier() ||
++      arguments[3].GetString() != GetIdentifier().ToString()) {
++    return true;
++  }
++  // The same document identity as Crack.NativeEdit.Execute.v1. A missing or
++  // stale editor is reported as unavailable, never as "cannot undo".
++  const auto document = frame_->GetDocument();
++  const std::string epoch_string =
++      document.IsNull() ? "" : document.Token().ToString();
++  const bool available = !document.IsNull() && !attach_denied_ &&
++                         !blink_glue::IsInBackForwardCache(frame_) &&
++                         arguments[4].GetString() == epoch_string;
++  auto message = CefProcessMessage::Create(
++      available ? "Crack.NativeEdit.StateResult.v1"
++                : "Crack.NativeEdit.Unavailable.v1");
++  auto values = message->GetArgumentList();
++  values->SetInt(0, 1);
++  values->SetString(1, arguments[1].GetString());
++  values->SetInt(2, arguments[2].GetInt());
++  values->SetString(3, arguments[3].GetString());
++  values->SetString(4, arguments[4].GetString());
++  if (!available) {
++    values->SetString(5, "State");
++    SendProcessMessage(PID_BROWSER, message);
++    return true;
++  }
++  // WebLocalFrame::ExecuteCommand offers Undo and Redo to a plugin first: the
++  // plugin document's own plugin, otherwise the focused element's plugin. A
++  // plugin handles them only when it can undo or redo. The editor's Undo and
++  // Redo do not run while disabled, so "enabled" is exactly "would be handled".
++  // Execution prefers the node of a context menu that is still open; no
++  // context menu is open while the menu bar is tracking.
++  blink::WebPlugin* plugin = nullptr;
++  if (document.IsPluginDocument()) {
++    blink::WebPluginDocument plugin_document =
++        document.To<blink::WebPluginDocument>();
++    plugin = plugin_document.Plugin();
++  } else if (const blink::WebElement focused = document.FocusedElement();
++             !focused.IsNull()) {
++    if (blink::WebPluginContainer* container = focused.PluginContainer()) {
++      plugin = container->Plugin();
++    }
++  }
++  values->SetBool(5, (plugin && plugin->CanUndo()) ||
++                         frame_->IsCommandEnabled(
++                             blink::WebString::FromUtf8("Undo")));
++  values->SetBool(6, (plugin && plugin->CanRedo()) ||
++                         frame_->IsCommandEnabled(
++                             blink::WebString::FromUtf8("Redo")));
++  SendProcessMessage(PID_BROWSER, message);
+   return true;
+ }
+ 

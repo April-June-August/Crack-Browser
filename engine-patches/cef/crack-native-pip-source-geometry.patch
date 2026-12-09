@@ -1,0 +1,51 @@
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -23,6 +23,7 @@
+ #include "content/public/browser/media_session.h"
+ #include "content/public/browser/picture_in_picture_window_controller.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/video_picture_in_picture_window_controller.h"
+ #include "content/public/browser/web_contents.h"
+ #include "services/media_session/public/cpp/media_metadata.h"
+@@ -99,6 +100,21 @@
+       result.Set("pipCameraVisible", overlay->CameraVisibleForCrack());
+       result.Set("pipHangUpVisible", overlay->HangUpVisibleForCrack());
+     }
++    // Transport raw, documented native coordinate spaces together. The app
++    // validates the Mac scale/viewport mapping before using an entry rect.
++    const auto& source = controller->GetSourceBounds();
++    base::DictValue source_rect;
++    source_rect.Set("x", source.x()); source_rect.Set("y", source.y());
++    source_rect.Set("width", source.width()); source_rect.Set("height", source.height());
++    result.Set("sourceElementBoundsPhysical", std::move(source_rect));
++    if (auto* view = contents->GetRenderWidgetHostView()) {
++      const auto root = view->GetViewBounds();
++      base::DictValue root_rect;
++      root_rect.Set("x", root.x()); root_rect.Set("y", root.y());
++      root_rect.Set("width", root.width()); root_rect.Set("height", root.height());
++      result.Set("sourceRootViewBoundsInScreenDIP", std::move(root_rect));
++      result.Set("sourceDeviceScaleFactor", view->GetDeviceScaleFactor());
++    }
+     if (auto bounds = controller->GetWindowBoundsInScreen()) {
+       base::DictValue rect;
+       rect.Set("x", bounds->x()); rect.Set("y", bounds->y());
+@@ -136,7 +152,17 @@
+     else if (*action == "scrub") session->ScrubTo(base::Seconds(std::max(0.0, *seconds)));
+     else if (*seconds != 0) session->Seek(base::Seconds(*seconds));
+   }
+-  else if (*action == "enterPiP") session->EnterPictureInPicture();
++  else if (*action == "enterPiP") {
++    // Chromium only offers this action for a registered page handler or one
++    // eligible player. Avoid accepting a no-op and retaining a pending owner.
++    const auto available = session->GetMediaSessionActionsSync();
++    if (std::find(available.begin(), available.end(), Action::kEnterPictureInPicture) == available.end()) {
++      result.Set("accepted", false);
++      result.Set("error", "Picture in picture is not available for this session");
++      return result;
++    }
++    session->EnterPictureInPicture();
++  }
+   else if (*action == "exitPiP") session->ExitPictureInPicture();
+   else if (*action == "externalControls") {
+     // CEF transport adaptation: Crack has already attached its source-bound

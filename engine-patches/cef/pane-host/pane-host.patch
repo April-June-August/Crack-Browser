@@ -1,0 +1,1885 @@
+diff --git a/cef/libcef/browser/chrome/chrome_web_contents_view_delegate_cef_mac.mm b/cef/libcef/browser/chrome/chrome_web_contents_view_delegate_cef_mac.mm
+index dfb6fb1..21186ef 100644
+--- a/cef/libcef/browser/chrome/chrome_web_contents_view_delegate_cef_mac.mm
++++ b/cef/libcef/browser/chrome/chrome_web_contents_view_delegate_cef_mac.mm
+@@ -4,3 +4,7 @@
+ 
+ // Work around ChromeWebContentsViewDelegateViewsMac containing ObjC references.
+ #include "cef/libcef/browser/chrome/chrome_web_contents_view_delegate_cef.cc"
++
++// Crack pane host (private transport); built in this translation unit so the
++// CEF target file list is unchanged.
++#include "cef/libcef/browser/chrome/crack_pane_host_mac.mm"
+diff --git a/cef/libcef/browser/chrome/crack_pane_host_mac.mm b/cef/libcef/browser/chrome/crack_pane_host_mac.mm
+new file mode 100644
+index 0000000..aeb859e
+--- /dev/null
++++ b/cef/libcef/browser/chrome/crack_pane_host_mac.mm
+@@ -0,0 +1,1132 @@
++// Crack pane host. A visible pane owns its compositor, root ui::Layer and
++// native display overlay; WebContents supply replaceable children of that root.
++// The Chrome Browser/Views widget remains alive but is never the page window.
++// Private in-process transport, synchronous on the browser UI thread.
++
++#import <Cocoa/Cocoa.h>
++#import <IOSurface/IOSurface.h>
++#import <objc/runtime.h>
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <memory>
++#include <optional>
++#include <set>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/apple/scoped_cftyperef.h"
++#include "base/apple/scoped_mach_port.h"
++#include "base/containers/circular_deque.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
++#include "base/observer_list.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/types/optional_util.h"
++#include "cef/libcef/browser/browser_host_base.h"
++#include "cef/libcef/browser/chrome/chrome_browser_host_impl.h"
++#include "cef/libcef/browser/thread_util.h"
++#include "chrome/browser/external_protocol/external_protocol_handler.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/common/pref_names.h"
++#include "components/prefs/pref_service.h"
++#include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
++#include "components/web_modal/modal_dialog_host.h"
++#include "components/web_modal/web_contents_modal_dialog_host.h"
++#include "components/web_modal/web_contents_modal_dialog_manager.h"
++#include "content/browser/renderer_host/browser_compositor_view_mac.h"
++#include "content/browser/renderer_host/delegated_frame_host.h"
++#include "content/browser/renderer_host/render_widget_host_view_mac.h"
++#include "content/public/browser/context_factory.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "ui/accelerated_widget_mac/accelerated_widget_mac.h"
++#include "ui/base/cocoa/animation_utils.h"
++#include "ui/base/cocoa/remote_layer_api.h"
++#include "ui/base/cocoa/views_hostable.h"
++#include "ui/base/ui_base_features.h"
++#include "ui/compositor/layer.h"
++#include "ui/compositor/layer_surface.h"
++#include "ui/compositor/recyclable_compositor_mac.h"
++#include "ui/display/display.h"
++#include "ui/display/display_observer.h"
++#include "ui/display/screen.h"
++#include "ui/display/screen_infos.h"
++#include "ui/gfx/ca_layer_params.h"
++#include "ui/gfx/geometry/dip_util.h"
++#include "ui/gfx/geometry/size_conversions.h"
++#include "ui/gfx/mac/coordinate_conversion.h"
++#include "ui/gfx/native_ui_types.h"
++#include "ui/views/controls/webview/webview.h"
++#include "ui/views/view_tracker.h"
++#include "ui/views/widget/widget.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++@interface CALayer (CrackPanePrivateAPI)
++- (void)setContentsChanged;
++@end
++
++namespace crack_pane {
++class PaneCompositor;
++class CrackPaneHost;
++}
++
++// The overlay owns no page input or accessibility nodes. The actual Chromium
++// NSViews remain below it for AppKit hit testing and makeFirstResponder.
++@interface CrackPaneCompositorOverlayView : NSView
++@property(nonatomic, assign) crack_pane::PaneCompositor* paneCompositor;
++@end
++
++// Arc's history overlay container (never first responder, and hit testing
++// returns nil): a clipped, input-transparent container
++// above the compositor overlay. Chromium's HistorySwiper adds its overlay here
++// (ChromeRenderWidgetHostViewMacDelegate viewThatWantsHistoryOverlay); the
++// page NSView sits below the compositor output and cannot show it.
++@interface CrackPaneHistoryOverlayContainerView : NSView
++@end
++
++@interface CrackPaneCompositorOwner : NSObject
++- (instancetype)initWithPaneRoot:(NSView*)root;
++- (crack_pane::PaneCompositor*)paneCompositor;
++@end
++
++namespace crack_pane {
++namespace {
++
++std::set<PaneCompositor*>& AllPaneCompositors() {
++  static base::NoDestructor<std::set<PaneCompositor*>> compositors;
++  return *compositors;
++}
++
++bool& EngineShuttingDown() {
++  static bool shutting_down = false;
++  return shutting_down;
++}
++
++bool TraceEnabled() {
++  static const bool enabled = std::getenv("CRACK_INPUT_TRACE") != nullptr;
++  static unsigned count = 0;
++  return enabled && count++ < 384;
++}
++
++ui::ViewsHostableView* HostableFor(NSView* view) {
++  if (![view conformsToProtocol:@protocol(ViewsHostable)])
++    return nullptr;
++  return [static_cast<id<ViewsHostable>>(view) viewsHostableView];
++}
++
++BrowserView* BrowserViewFor(content::WebContents* contents) {
++  auto host = contents ? CefBrowserHostBase::GetBrowserForContents(contents)
++                       : nullptr;
++  Browser* browser = host && host->IsChromeStyle()
++                         ? ChromeBrowserHostImpl::FromBaseChecked(host)->browser()
++                         : nullptr;
++  return browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
++}
++
++views::WebView* WebViewFor(content::WebContents* contents) {
++  BrowserView* browser_view = BrowserViewFor(contents);
++  views::WebView* web_view =
++      browser_view ? browser_view->GetActiveContentsWebView() : nullptr;
++  return web_view && web_view->web_contents() == contents ? web_view : nullptr;
++}
++
++content::WebContents* ContentsFor(int browser_id) {
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  content::WebContents* contents =
++      browser && browser->IsValid() ? browser->GetWebContents() : nullptr;
++  return contents && !contents->IsBeingDestroyed() ? contents : nullptr;
++}
++
++int BrowserIdFor(content::WebContents* contents) {
++  auto host = contents ? CefBrowserHostBase::GetBrowserForContents(contents)
++                       : nullptr;
++  return host ? host->GetIdentifier() : 0;
++}
++
++// Arc's outer guard reads
++// DelegatedFrameHost::HasSavedFrame(), i.e. FrameEvictor::has_surface(), on
++// both views. Apply it verbatim to the CEF view state: a page that CEF already
++// embedded (including in its hidden Chrome widget) keeps its own content and
++// background instead of displaying the outgoing page. Chromium's inner
++// TakeFallbackContentFrom guards are left intact.
++bool HasSavedFrame(content::RenderWidgetHostViewMac* view) {
++  return view && view->BrowserCompositor() &&
++         view->BrowserCompositor()->GetDelegatedFrameHost()->HasSavedFrame();
++}
++
++bool BorrowFallback(content::WebContents* target,
++                    content::WebContents* source) {
++  if (!target || !source || target == source)
++    return false;
++  auto* to = static_cast<content::RenderWidgetHostViewMac*>(
++      target->GetRenderWidgetHostView());
++  auto* from = static_cast<content::RenderWidgetHostViewMac*>(
++      source->GetRenderWidgetHostView());
++  if (!to || !from || to == from || !to->BrowserCompositor() ||
++      !from->BrowserCompositor())
++    return false;
++  const bool source_saved = HasSavedFrame(from);
++  const bool target_saved = HasSavedFrame(to);
++  if (TraceEnabled()) {
++    std::fprintf(stderr,
++        "CRACK_PANE_BORROW to=%d from=%d source_saved=%d target_saved=%d\n",
++        BrowserIdFor(target), BrowserIdFor(source), source_saved, target_saved);
++  }
++  if (!source_saved || target_saved)
++    return false;
++  to->TakeFallbackContentFrom(from);
++  return true;
++}
++
++}  // namespace
++
++class PaneCompositor : public ui::AcceleratedWidgetMacNSView,
++                       public display::DisplayObserver {
++ public:
++  explicit PaneCompositor(NSView* root);
++  ~PaneCompositor() override;
++  PaneCompositor(const PaneCompositor&) = delete;
++  PaneCompositor& operator=(const PaneCompositor&) = delete;
++
++  NSView* Present(content::WebContents* contents,
++                  NSView* container,
++                  content::WebContents* outgoing);
++  void Clear();
++  void Shutdown();
++  void Sync();
++  void PageDetached(CrackPaneHost* host);
++  ui::Layer* root_layer() const { return root_layer_.get(); }
++  bool alive() const { return !shutdown_; }
++
++  void AcceleratedWidgetCALayerParamsUpdated(gfx::CALayerParams params) override;
++  void OnDisplayMetricsChanged(const display::Display&, uint32_t) override {
++    Sync();
++  }
++  void OnDisplayAdded(const display::Display&) override { Sync(); }
++  void OnDisplaysRemoved(const display::Displays&) override { Sync(); }
++
++ private:
++  void SetSuspended(bool suspended);
++
++  void RemoveOutputLayers();
++  void RaiseOverlays();
++
++  __weak NSView* pane_root_;
++  CrackPaneCompositorOverlayView* __strong overlay_;
++  CrackPaneHistoryOverlayContainerView* __strong history_container_;
++  // As in Arc's bridge: the overlay's own hosting CALayer and the
++  // CAContext / IOSurface output layers added directly to it. AppKit flips the
++  // hosting layer of the flipped overlay, so output is anchored at the
++  // overlay's current top-left without an autoresized intermediate layer.
++  CALayer* __strong background_layer_;
++  CALayerHost* __strong remote_layer_;
++  CALayer* __strong io_surface_layer_;
++  base::circular_deque<base::apple::ScopedMachSendRight> fence_ports_;
++  std::unique_ptr<ui::Layer> root_layer_;
++  std::unique_ptr<ui::RecyclableCompositorMac> compositor_;
++  raw_ptr<CrackPaneHost> current_ = nullptr;
++  bool suspended_ = true;
++  bool syncing_ = false;
++  bool changing_page_ = false;
++  bool shutdown_ = false;
++  bool explicitly_empty_ = true;
++};
++
++// Tab-modal dialog host for a page presented in an embedder window. Chromium's
++// own host (TabModalDialogHost) positions and parents dialogs against the
++// BrowserView, which is never shown for these pages. The dialog keeps the
++// unshown browser widget as its Views parent; NativeWidgetNSWindowBridge orders
++// it over the embedder window (SetCrackModalChildHostView). Geometry keeps
++// TabModalDialogHost's rules with the page view standing in for the contents
++// container and the embedder window for the browser window. CEF adaptation,
++// not taken from Arc.
++class PaneModalDialogHost : public web_modal::WebContentsModalDialogHost {
++ public:
++  explicit PaneModalDialogHost(content::WebContents* contents)
++      : contents_(contents) {}
++  PaneModalDialogHost(const PaneModalDialogHost&) = delete;
++  PaneModalDialogHost& operator=(const PaneModalDialogHost&) = delete;
++  ~PaneModalDialogHost() override {
++    observers_.Notify(&web_modal::ModalDialogHostObserver::OnHostDestroying);
++  }
++
++  gfx::NativeView GetHostView() const override {
++    views::Widget* widget = HostWidget();
++    return widget ? widget->GetNativeView() : gfx::NativeView();
++  }
++
++  // Keep the dialog on the display of the embedder window. The unshown browser
++  // widget's window does not follow the page, and its display (the primary one
++  // while it is off screen) can be another display than the page's.
++  gfx::NativeView GetCrackDisplayView() const override {
++    return PageView().window ? contents_->GetNativeView() : GetHostView();
++  }
++
++  // Relative to the host widget, like every ModalDialogHost.
++  gfx::Point GetDialogPosition(const gfx::Size& size) override {
++    const gfx::Rect page = PageBoundsInScreen();
++    views::Widget* widget = HostWidget();
++    NSWindow* window = PageView().window;
++    if (page.IsEmpty() || !widget || !window)
++      return gfx::Point();
++    const gfx::Rect frame = gfx::ScreenRectFromNSRect(window.frame);
++    const int centered =
++        std::max(page.x() + page.width() / 2 - size.width() / 2, frame.x());
++    return gfx::Point(std::min(centered, frame.right() - size.width()),
++                      page.y() - kConstrainedWindowOverlap) -
++           widget->GetClientAreaBoundsInScreen().OffsetFromOrigin();
++  }
++
++  // Activate only when the embedder window already has the user's focus, so a
++  // background page cannot bring the application forward.
++  bool ShouldActivateDialog() const override {
++    NSWindow* window = PageView().window;
++    return NSApp.active && (window.keyWindow || window.mainWindow);
++  }
++
++  gfx::Size GetMaximumDialogSize() override {
++    const gfx::Rect page = PageBoundsInScreen();
++    NSWindow* window = PageView().window;
++    if (page.IsEmpty() || !window)
++      return gfx::Size();
++    return gfx::Size(gfx::ScreenRectFromNSRect(window.frame).width(),
++                     page.height() + kConstrainedWindowOverlap);
++  }
++
++  void AddObserver(web_modal::ModalDialogHostObserver* observer) override {
++    observers_.AddObserver(observer);
++  }
++  void RemoveObserver(web_modal::ModalDialogHostObserver* observer) override {
++    observers_.RemoveObserver(observer);
++  }
++  void NotifyPositionRequiresUpdate() override {
++    observers_.Notify(
++        &web_modal::ModalDialogHostObserver::OnPositionRequiresUpdate);
++  }
++
++ private:
++  // chrome/browser/ui/views/frame/tab_modal_dialog_host.cc: overlap with the
++  // bottom of Chrome's toolbar, here the top edge of the page.
++  static constexpr int kConstrainedWindowOverlap = 3;
++
++  NSView* PageView() const {
++    return contents_->GetNativeView().GetNativeNSView();
++  }
++  views::Widget* HostWidget() const {
++    BrowserView* browser_view = BrowserViewFor(contents_);
++    return browser_view ? browser_view->GetWidget() : nullptr;
++  }
++  gfx::Rect PageBoundsInScreen() const {
++    NSView* view = PageView();
++    NSWindow* window = view.window;
++    if (!window)
++      return gfx::Rect();
++    return gfx::ScreenRectFromNSRect(
++        [window convertRectToScreen:[view convertRect:view.bounds toView:nil]]);
++  }
++
++  const raw_ptr<content::WebContents> contents_;
++  base::ObserverList<web_modal::ModalDialogHostObserver> observers_;
++};
++
++class CrackPaneHost : public ui::ViewsHostableView::Host,
++                      public content::WebContentsObserver,
++                      public content::WebContentsUserData<CrackPaneHost> {
++ public:
++  CrackPaneHost(const CrackPaneHost&) = delete;
++  CrackPaneHost& operator=(const CrackPaneHost&) = delete;
++  ~CrackPaneHost() override { Release(false); }
++
++  NSView* Attach(NSView* parent, PaneCompositor* pane = nullptr) {
++    auto* contents = web_contents();
++    if (!contents || contents->IsBeingDestroyed() || EngineShuttingDown())
++      return nil;
++    NSView* view = contents->GetNativeView().GetNativeNSView();
++    auto* hostable = HostableFor(view);
++    if (!view || !parent || !hostable || (pane && !pane->alive()))
++      return nil;
++
++    if (attached_ && pane_ != pane)
++      Release(false);
++    if (!attached_) {
++      if (views::WebView* web_view = WebViewFor(contents)) {
++        web_view->SetCrackExternallyHosted(true);
++        web_view_.SetView(web_view);
++      }
++      pane_ = pane;
++      hostable->ViewsHostableAttach(this);
++      hostable->ViewsHostableSetParentAccessible(gfx::NativeViewAccessible());
++      attached_ = true;
++    }
++    view.frame = parent.bounds;
++    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++    if (view.superview != parent)
++      [parent addSubview:view positioned:NSWindowBelow relativeTo:nil];
++    hostable->ViewsHostableSetVisible(true);
++    HostModalDialogs(view);
++    return view;
++  }
++
++  void Release(bool restore_to_widget) {
++    ReleaseModalDialogs(restore_to_widget);
++    PaneCompositor* pane = pane_;
++    pane_ = nullptr;
++    if (attached_) {
++      attached_ = false;
++      NSView* view = web_contents()
++                         ? web_contents()->GetNativeView().GetNativeNSView()
++                         : nil;
++      if (auto* hostable = HostableFor(view))
++        hostable->ViewsHostableDetach();
++    }
++    if (pane)
++      pane->PageDetached(this);
++    auto* web_view = static_cast<views::WebView*>(web_view_.view());
++    web_view_.SetView(nullptr);
++    if (restore_to_widget && web_view)
++      web_view->SetCrackExternallyHosted(false);
++  }
++
++  bool attached() const { return attached_; }
++  content::WebContents* contents() const { return web_contents(); }
++
++  // The page moved or resized inside the embedder window.
++  void PageGeometryChanged() {
++    if (modal_host_)
++      modal_host_->NotifyPositionRequiresUpdate();
++  }
++  bool NativeViewVisible() const {
++    NSView* view = web_contents()
++                       ? web_contents()->GetNativeView().GetNativeNSView()
++                       : nil;
++    return view.window && !view.isHiddenOrHasHiddenAncestor &&
++           web_contents()->GetVisibility() == content::Visibility::VISIBLE;
++  }
++
++  ui::Layer* GetUiLayer() const override {
++    return pane_ ? pane_->root_layer() : nullptr;
++  }
++  remote_cocoa::mojom::Application* GetRemoteCocoaApplication() const override {
++    return nullptr;
++  }
++  uint64_t GetNSViewId() const override { return 0; }
++  void OnHostableViewDestroying() override { Release(false); }
++  base::ScopedClosureRunner CreateVideoCaptureLock() override {
++    return base::ScopedClosureRunner();
++  }
++
++  void OnVisibilityChanged(content::Visibility) override {
++    if (pane_)
++      pane_->Sync();
++  }
++  void WebContentsDestroyed() override {
++    Release(false);
++    // The manager must not keep a pointer to |modal_host_| past this object;
++    // ~PaneModalDialogHost then closes whatever dialog is still open.
++    DropModalDialogHostOverride(false);
++  }
++
++ private:
++  friend class content::WebContentsUserData<CrackPaneHost>;
++  explicit CrackPaneHost(content::WebContents* contents)
++      : content::WebContentsObserver(contents),
++        content::WebContentsUserData<CrackPaneHost>(*contents) {}
++  // Routes the page's tab-modal dialogs to the embedder window that now shows
++  // |view|. Repeated calls follow the page to another window.
++  void HostModalDialogs(NSView* view) {
++    auto* contents = web_contents();
++    BrowserView* browser_view = BrowserViewFor(contents);
++    views::Widget* widget = browser_view ? browser_view->GetWidget() : nullptr;
++    auto* manager =
++        web_modal::WebContentsModalDialogManager::FromWebContents(contents);
++    if (!widget || !manager)
++      return;
++    if (!modal_host_)
++      modal_host_ = std::make_unique<PaneModalDialogHost>(contents);
++    if (!frame_observer_) {
++      // The pane compositor reports pane geometry; this also covers standalone
++      // hosting and size changes that do not pass through it.
++      CrackPaneHost* host = this;
++      frame_observer_ = [NSNotificationCenter.defaultCenter
++          addObserverForName:NSViewFrameDidChangeNotification
++                      object:view
++                       queue:nil
++                  usingBlock:^(NSNotification*) {
++                    host->PageGeometryChanged();
++                  }];
++    }
++    modal_widget_window_ = widget->GetNativeWindow().GetNativeNSWindow();
++    // Position through the new host before the bridge shows a waiting dialog.
++    manager->SetCrackHostOverride(modal_host_.get(), true);
++    remote_cocoa::NativeWidgetNSWindowBridge::SetCrackModalChildHostView(
++        modal_widget_window_, view);
++    modal_host_->NotifyPositionRequiresUpdate();
++  }
++
++  // Hides the page's dialogs with the page. |modal_host_| stays for the life of
++  // this object: a dialog keeps the host it was created with for its bounds and
++  // is closed as soon as that host is destroyed (ModalDialogHostObserverViews
++  // in constrained_window_views.cc), so dropping it here would close a dialog
++  // whenever its tab left the pane. Chromium's own host only takes over again
++  // when the page goes back to Chromium's window.
++  void ReleaseModalDialogs(bool restore_to_widget) {
++    if (frame_observer_) {
++      [NSNotificationCenter.defaultCenter removeObserver:frame_observer_];
++      frame_observer_ = nil;
++    }
++    if (NSWindow* window = modal_widget_window_) {
++      remote_cocoa::NativeWidgetNSWindowBridge::SetCrackModalChildHostView(
++          window, nil);
++    }
++    modal_widget_window_ = nil;
++    if (restore_to_widget)
++      DropModalDialogHostOverride(true);
++  }
++
++  void DropModalDialogHostOverride(bool update_dialogs) {
++    auto* contents = web_contents();
++    auto* manager = contents && modal_host_
++        ? web_modal::WebContentsModalDialogManager::FromWebContents(contents)
++        : nullptr;
++    if (manager && manager->crack_host_override() == modal_host_.get())
++      manager->SetCrackHostOverride(nullptr, update_dialogs);
++  }
++
++  bool attached_ = false;
++  raw_ptr<PaneCompositor> pane_ = nullptr;
++  views::ViewTracker web_view_;
++  std::unique_ptr<PaneModalDialogHost> modal_host_;
++  NSWindow* __weak modal_widget_window_ = nil;
++  id __strong frame_observer_ = nil;
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(CrackPaneHost);
++
++PaneCompositor::PaneCompositor(NSView* root) : pane_root_(root) {
++  overlay_ = [[CrackPaneCompositorOverlayView alloc] initWithFrame:root.bounds];
++  overlay_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++  background_layer_ = [CALayer layer];
++  overlay_.layer = background_layer_;
++  overlay_.wantsLayer = YES;
++  overlay_.paneCompositor = this;
++  [root addSubview:overlay_ positioned:NSWindowAbove relativeTo:nil];
++  // As in Arc's pane host view initialization:
++  // the history container is clipped and added NSWindowAbove the compositor
++  // overlay. Crack's pane root is AppKit-sized, so autoresizing stands in for
++  // Arc's edge constraints.
++  history_container_ =
++      [[CrackPaneHistoryOverlayContainerView alloc] initWithFrame:root.bounds];
++  history_container_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++  history_container_.clipsToBounds = YES;
++  [root addSubview:history_container_ positioned:NSWindowAbove
++        relativeTo:overlay_];
++
++  root_layer_ = ui::Layer::Create(ui::LAYER_NOT_DRAWN);
++  root_layer_->SetName("CrackPaneHost:Root");
++  root_layer_->SetFillsBoundsOpaquely(false);
++  compositor_ = std::make_unique<ui::RecyclableCompositorMac>(
++      content::GetContextFactory());
++  compositor_->compositor()->SetRootLayer(root_layer_.get());
++  compositor_->compositor()->SetBackgroundColor(SK_ColorTRANSPARENT);
++  compositor_->widget()->SetNSView(this);
++  AllPaneCompositors().insert(this);
++  display::Screen::Get()->AddObserver(this);
++  Sync();
++}
++
++PaneCompositor::~PaneCompositor() {
++  Shutdown();
++  AllPaneCompositors().erase(this);
++}
++
++void PaneCompositor::SetSuspended(bool suspended) {
++  if (!compositor_ || suspended_ == suspended)
++    return;
++  suspended_ = suspended;
++  if (suspended)
++    compositor_->Suspend();
++  else
++    compositor_->Unsuspend();
++}
++
++void PaneCompositor::Sync() {
++  if (shutdown_ || syncing_ || !compositor_ || !root_layer_)
++    return;
++  syncing_ = true;
++  NSView* root = pane_root_;
++  if (!root) {
++    SetSuspended(true);
++    syncing_ = false;
++    return;
++  }
++  ScopedCAActionDisabler disabler;
++  if (!NSEqualRects(overlay_.frame, root.bounds))
++    overlay_.frame = root.bounds;
++  if (!NSEqualRects(history_container_.frame, root.bounds))
++    history_container_.frame = root.bounds;
++  const gfx::Size size_dip = gfx::ToRoundedSize(gfx::SizeF(root.bounds.size));
++  root_layer_->SetBounds(gfx::Rect(size_dip));
++
++  // Chromium 156's counterpart to GetScreenInfoForWindow, also used by
++  // RenderWidgetHostViewCocoa: resolve one coherent current ScreenInfo.
++  auto* screen = display::Screen::Get();
++  const auto infos = screen->GetScreenInfosNearestDisplay(
++      screen->GetDisplayNearestView(gfx::NativeView(root)).id());
++  const auto& info = infos.current();
++  const gfx::Size pixels =
++      gfx::ToRoundedSize(gfx::ConvertSizeToPixels(size_dip,
++                                                 info.device_scale_factor));
++  compositor_->UpdateSurface(pixels, info.device_scale_factor,
++                             info.display_color_spaces, info.display_id,
++                             info.display_frequency);
++
++  const bool visible = root.window && !root.isHiddenOrHasHiddenAncestor;
++  // A hidden old page can wait for an asynchronously created replacement.
++  // Stop producing empty-root frames, retaining the pane's last valid output.
++  const bool page_visible = current_ && current_->NativeViewVisible();
++  SetSuspended(changing_page_ || !visible || !page_visible || size_dip.IsEmpty());
++  if (current_)
++    current_->PageGeometryChanged();
++  syncing_ = false;
++}
++
++NSView* PaneCompositor::Present(content::WebContents* contents,
++                               NSView* container,
++                               content::WebContents* outgoing) {
++  if (shutdown_ || EngineShuttingDown() || !contents || !container)
++    return nil;
++  CrackPaneHost::CreateForWebContents(contents);
++  auto* target = CrackPaneHost::FromWebContents(contents);
++  if (current_ == target) {
++    NSView* view = target->Attach(container, this);
++    explicitly_empty_ = false;
++    overlay_.hidden = NO;
++    RaiseOverlays();
++    Sync();
++    return view;
++  }
++
++  changing_page_ = true;
++  SetSuspended(true);
++  content::WebContents* source = current_ ? current_->contents() : outgoing;
++  const int source_id = BrowserIdFor(source);
++  // Final container geometry is established by Crack before Present. Borrow
++  // while the old page is still attached, then switch layer ownership in one
++  // UI operation; no new pane compositor or CA overlay is created here.
++  const bool borrowed = BorrowFallback(contents, source);
++  if (current_)
++    current_->Release(false);
++  NSView* view = target->Attach(container, this);
++  if (view)
++    current_ = target;
++  explicitly_empty_ = view == nil;
++  overlay_.hidden = view == nil;
++  RaiseOverlays();
++  changing_page_ = false;
++  Sync();
++  if (TraceEnabled()) {
++    std::fprintf(stderr,
++        "CRACK_PANE_PRESENT root=%p compositor=%p overlay=%p to=%d from=%d "
++        "borrowed=%d size=%dx%d suspended=%d attached=%d\n",
++        (__bridge void*)pane_root_, compositor_->compositor(),
++        (__bridge void*)overlay_, BrowserIdFor(contents), source_id, borrowed,
++        root_layer_->bounds().width(), root_layer_->bounds().height(),
++        suspended_, view != nil);
++  }
++  return view;
++}
++
++void PaneCompositor::RaiseOverlays() {
++  // Attach places the page NSView below everything; keep the compositor
++  // overlay above it and the history container above the overlay.
++  [pane_root_ addSubview:overlay_ positioned:NSWindowAbove relativeTo:nil];
++  [pane_root_ addSubview:history_container_ positioned:NSWindowAbove
++              relativeTo:overlay_];
++}
++
++void PaneCompositor::PageDetached(CrackPaneHost* host) {
++  if (current_ == host) {
++    current_ = nullptr;
++    SetSuspended(true);
++  }
++}
++
++void PaneCompositor::Clear() {
++  if (shutdown_ || explicitly_empty_)
++    return;
++  explicitly_empty_ = true;
++  SetSuspended(true);
++  if (current_)
++    current_->Release(false);
++  overlay_.hidden = YES;
++  // Explicit empty-pane state is different from an invalid compositor update.
++  // Discard the old image so a future new page cannot reveal dismissed content.
++  RemoveOutputLayers();
++}
++
++void PaneCompositor::RemoveOutputLayers() {
++  ScopedCAActionDisabler disabler;
++  [remote_layer_ removeFromSuperlayer];
++  remote_layer_ = nil;
++  [io_surface_layer_ removeFromSuperlayer];
++  io_surface_layer_ = nil;
++  fence_ports_.clear();
++}
++
++void PaneCompositor::Shutdown() {
++  if (shutdown_)
++    return;
++  shutdown_ = true;
++  display::Screen::Get()->RemoveObserver(this);
++  overlay_.paneCompositor = nullptr;
++  if (current_)
++    current_->Release(false);
++  if (compositor_) {
++    compositor_->widget()->ResetNSView();
++    compositor_->compositor()->SetRootLayer(nullptr);
++    compositor_.reset();
++  }
++  root_layer_.reset();
++  RemoveOutputLayers();
++  [overlay_ removeFromSuperview];
++  overlay_ = nil;
++  [history_container_ removeFromSuperview];
++  history_container_ = nil;
++  background_layer_ = nil;
++}
++
++void PaneCompositor::AcceleratedWidgetCALayerParamsUpdated(
++    gfx::CALayerParams params) {
++  // Suspension blocks future commits, but an already submitted output can
++  // still arrive after Clear. Do not repopulate an explicitly empty pane.
++  if (shutdown_ || explicitly_empty_ || !background_layer_)
++    return;
++  // As in Arc's output callback: a CAContext output
++  // replaces the host only when its ID changes: add the new CALayerHost to the
++  // overlay layer before removing the old one, then drop any IOSurface layer.
++  if (params.ca_context_id) {
++    ScopedCAActionDisabler disabler;
++    // Chromium 156 adaptation (no counterpart in Arc's callback): keep recent
++    // CAContext fence ports alive as DisplayCALayerTree does to avoid flicker.
++    if (params.ca_context_fence_mach_port.is_valid()) {
++      fence_ports_.push_back(std::move(params.ca_context_fence_mach_port));
++      if (fence_ports_.size() > features::kCAContextMaxFencePorts.Get())
++        fence_ports_.pop_front();
++    }
++    if (remote_layer_.contextId != params.ca_context_id) {
++      CALayerHost* host = [[CALayerHost alloc] init];
++      host.anchorPoint = CGPointZero;
++      host.contextId = params.ca_context_id;
++      [background_layer_ addSublayer:host];
++      [remote_layer_ removeFromSuperlayer];
++      remote_layer_ = host;
++    }
++    [io_surface_layer_ removeFromSuperlayer];
++    io_surface_layer_ = nil;
++    return;
++  }
++  // No CAContext and no resolvable IOSurface: keep the previous output.
++  if (!params.io_surface_mach_port)
++    return;
++  base::apple::ScopedCFTypeRef<IOSurfaceRef> surface(
++      IOSurfaceLookupFromMachPort(params.io_surface_mach_port.get()));
++  if (!surface)
++    return;
++  ScopedCAActionDisabler disabler;
++  if (!io_surface_layer_) {
++    io_surface_layer_ = [[CALayer alloc] init];
++    io_surface_layer_.contentsGravity = kCAGravityTopLeft;
++    io_surface_layer_.anchorPoint = CGPointZero;
++    [background_layer_ addSublayer:io_surface_layer_];
++  }
++  id contents = (__bridge id)surface.get();
++  if (io_surface_layer_.contents == contents)
++    [io_surface_layer_ setContentsChanged];
++  else
++    io_surface_layer_.contents = contents;
++  if (io_surface_layer_.contentsScale != params.scale_factor)
++    io_surface_layer_.contentsScale = params.scale_factor;
++  [remote_layer_ removeFromSuperlayer];
++  remote_layer_ = nil;
++}
++
++}  // namespace crack_pane
++
++@implementation CrackPaneCompositorOverlayView {
++  __weak NSWindow* _observedWindow;
++}
++@synthesize paneCompositor = _paneCompositor;
++// PaneHostCompositorOverlayView: flipped, never a responder, no hit testing
++// (flipped, refuses first responder, hit testing returns nil, as in
++// Arc).
++- (BOOL)isFlipped { return YES; }
++- (BOOL)acceptsFirstResponder { return NO; }
++- (NSView*)hitTest:(NSPoint)point { return nil; }
++- (BOOL)isAccessibilityElement { return NO; }
++- (NSArray*)accessibilityChildren { return @[]; }
++- (BOOL)isOpaque { return NO; }
++- (void)syncPane {
++  if (_paneCompositor)
++    _paneCompositor->Sync();
++}
++- (void)setFrameSize:(NSSize)size {
++  [super setFrameSize:size];
++  [self syncPane];
++}
++- (void)layout {
++  [super layout];
++  [self syncPane];
++}
++- (void)viewDidMoveToSuperview {
++  [super viewDidMoveToSuperview];
++  [self syncPane];
++}
++- (void)viewDidMoveToWindow {
++  [super viewDidMoveToWindow];
++  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
++  if (_observedWindow)
++    [center removeObserver:self name:nil object:_observedWindow];
++  _observedWindow = self.window;
++  if (_observedWindow) {
++    for (NSNotificationName name in @[
++        NSWindowDidChangeScreenNotification,
++        NSWindowDidChangeBackingPropertiesNotification,
++        NSWindowDidChangeOcclusionStateNotification]) {
++      [center addObserver:self selector:@selector(paneWindowChanged:)
++                     name:name object:_observedWindow];
++    }
++  }
++  [self syncPane];
++}
++- (void)paneWindowChanged:(NSNotification*)notification { [self syncPane]; }
++- (void)viewDidHide { [super viewDidHide]; [self syncPane]; }
++- (void)viewDidUnhide { [super viewDidUnhide]; [self syncPane]; }
++- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
++@end
++
++@implementation CrackPaneHistoryOverlayContainerView
++- (BOOL)acceptsFirstResponder { return NO; }
++- (NSView*)hitTest:(NSPoint)point { return nil; }
++@end
++
++@implementation CrackPaneCompositorOwner {
++  std::unique_ptr<crack_pane::PaneCompositor> _paneCompositor;
++}
++- (instancetype)initWithPaneRoot:(NSView*)root {
++  self = [super init];
++  if (self)
++    _paneCompositor = std::make_unique<crack_pane::PaneCompositor>(root);
++  return self;
++}
++- (crack_pane::PaneCompositor*)paneCompositor {
++  return _paneCompositor.get();
++}
++@end
++
++namespace {
++char kCrackPaneCompositorOwner;
++CrackPaneCompositorOwner* OwnerFor(NSView* root, bool create) {
++  if (!root || crack_pane::EngineShuttingDown())
++    return nil;
++  CrackPaneCompositorOwner* owner =
++      objc_getAssociatedObject(root, &kCrackPaneCompositorOwner);
++  if (!owner && create) {
++    owner = [[CrackPaneCompositorOwner alloc] initWithPaneRoot:root];
++    objc_setAssociatedObject(root, &kCrackPaneCompositorOwner, owner,
++                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++  }
++  return owner;
++}
++}  // namespace
++
++extern "C" CEF_EXPORT void* cef_crack_pane_host_attach_v1(
++    int browser_id, void* parent_ns_view) {
++  CEF_REQUIRE_UIT_RETURN(nullptr);
++  auto* contents = crack_pane::ContentsFor(browser_id);
++  NSView* parent = (__bridge NSView*)parent_ns_view;
++  if (!contents || ![parent isKindOfClass:NSView.class])
++    return nullptr;
++  crack_pane::CrackPaneHost::CreateForWebContents(contents);
++  NSView* hosted = crack_pane::CrackPaneHost::FromWebContents(contents)
++                       ->Attach(parent);
++  return (__bridge void*)hosted;
++}
++
++extern "C" CEF_EXPORT void* cef_crack_pane_host_present_v1(
++    int browser_id, void* container_ns_view, void* pane_root_ns_view,
++    int outgoing_browser_id) {
++  CEF_REQUIRE_UIT_RETURN(nullptr);
++  auto* contents = crack_pane::ContentsFor(browser_id);
++  NSView* container = (__bridge NSView*)container_ns_view;
++  NSView* root = (__bridge NSView*)pane_root_ns_view;
++  if (!contents || ![container isKindOfClass:NSView.class] ||
++      ![root isKindOfClass:NSView.class] || container == root ||
++      ![container isDescendantOf:root])
++    return nullptr;
++  auto* pane = [OwnerFor(root, true) paneCompositor];
++  NSView* hosted = pane ? pane->Present(
++      contents, container, crack_pane::ContentsFor(outgoing_browser_id)) : nil;
++  return (__bridge void*)hosted;
++}
++
++extern "C" CEF_EXPORT void cef_crack_pane_host_clear_v1(void* pane_root_ns_view) {
++  CEF_REQUIRE_UIT_RETURN_VOID();
++  NSView* root = (__bridge NSView*)pane_root_ns_view;
++  if (![root isKindOfClass:NSView.class])
++    return;
++  if (auto* pane = [OwnerFor(root, false) paneCompositor])
++    pane->Clear();
++}
++
++extern "C" CEF_EXPORT bool cef_crack_pane_host_detach_v1(
++    int browser_id, bool restore_to_widget) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto* contents = crack_pane::ContentsFor(browser_id);
++  auto* host = contents
++      ? crack_pane::CrackPaneHost::FromWebContents(contents) : nullptr;
++  if (!host || !host->attached())
++    return false;
++  host->Release(restore_to_widget);
++  return true;
++}
++
++extern "C" CEF_EXPORT bool cef_crack_pane_host_focus_v1(int browser_id) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto* contents = crack_pane::ContentsFor(browser_id);
++  auto* rwhv = contents ? contents->GetRenderWidgetHostView() : nullptr;
++  NSView* view = rwhv ? rwhv->GetNativeView().GetNativeNSView() : nil;
++  NSWindow* window = view.window;
++  return window && (window.firstResponder == view ||
++                    [window makeFirstResponder:view]);
++}
++
++extern "C" CEF_EXPORT bool cef_crack_pane_host_take_fallback_v1(
++    int browser_id, int source_browser_id) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  return crack_pane::BorrowFallback(crack_pane::ContentsFor(browser_id),
++                                    crack_pane::ContentsFor(source_browser_id));
++}
++
++// Must run before CefShutdown: NSViews/associated owners can outlive Chromium.
++extern "C" CEF_EXPORT void cef_crack_pane_host_shutdown_v1() {
++  CEF_REQUIRE_UIT_RETURN_VOID();
++  crack_pane::EngineShuttingDown() = true;
++  auto& all = crack_pane::AllPaneCompositors();
++  for (auto* pane : std::vector<crack_pane::PaneCompositor*>(all.begin(), all.end()))
++    pane->Shutdown();
++}
++
++// External protocol prompts. Chromium decides as before whether a launch needs
++// the user's confirmation (gesture rules, blocked schemes, remembered origins);
++// only the confirmation itself is handed to the embedder, which presents its
++// own alert and answers through the same accept and cancel paths as
++// ExternalProtocolDialog. Response 0 opens, 1 opens and remembers the origin
++// (the dialog's "always" checkbox), 2 cancels. A newer prompt of the same page
++// withdraws the older one.
++extern "C" {
++// Called on the browser UI thread. Strings are UTF-8.
++typedef struct {
++  // `origin` is the initiating origin's serialization, or empty when there is
++  // none. `may_remember` says whether answer 1 can be stored for it.
++  void (*present)(uint64_t request_id, int browser_id, const char* url,
++                  const char* origin, const char* program_name,
++                  bool may_remember, void* context);
++  // The engine withdrew `request_id`; it takes no answer any more.
++  void (*withdrawn)(uint64_t request_id, void* context);
++} cef_crack_external_protocol_handler_v1;
++}
++
++namespace crack_external_protocol {
++
++// Defined in chrome/browser/ui/views/external_protocol_dialog.cc.
++using Interceptor = bool (*)(const GURL& url,
++                             content::WebContents* web_contents,
++                             const std::u16string& program_name,
++                             const std::optional<url::Origin>& initiating_origin,
++                             content::WeakDocumentPtr initiator_document);
++void SetInterceptor(Interceptor interceptor);
++
++namespace {
++
++struct Handler {
++  cef_crack_external_protocol_handler_v1 functions = {};
++  void* context = nullptr;
++};
++
++Handler& CurrentHandler() {
++  static Handler handler;
++  return handler;
++}
++
++class Request;
++std::map<uint64_t, std::unique_ptr<Request>>& AllRequests() {
++  static base::NoDestructor<std::map<uint64_t, std::unique_ptr<Request>>> all;
++  return *all;
++}
++
++uint64_t NextRequestID() {
++  static uint64_t next = 0;
++  return ++next;
++}
++
++void Withdraw(uint64_t request_id, bool notify);
++
++class Request : public content::WebContentsObserver {
++ public:
++  Request(uint64_t id,
++          content::WebContents* contents,
++          const GURL& url,
++          const std::optional<url::Origin>& origin,
++          content::WeakDocumentPtr initiator_document,
++          bool may_remember)
++      : content::WebContentsObserver(contents),
++        id_(id),
++        url_(url),
++        origin_(origin),
++        initiator_document_(std::move(initiator_document)),
++        may_remember_(may_remember) {}
++
++  // ExternalProtocolDialog::OnDialogAccepted and its cancel callback.
++  void Answer(int response) {
++    if (response != 0 && response != 1) {
++      ExternalProtocolHandler::RecordHandleStateMetrics(
++          false, ExternalProtocolHandler::BLOCK);
++      return;
++    }
++    const bool remember = response == 1 && may_remember_ && origin_;
++    ExternalProtocolHandler::RecordHandleStateMetrics(
++        remember, ExternalProtocolHandler::DONT_BLOCK);
++    content::WebContents* contents = web_contents();
++    if (!contents)
++      return;
++    if (remember) {
++      ExternalProtocolHandler::SetBlockState(
++          url_.GetScheme(), *origin_, ExternalProtocolHandler::DONT_BLOCK,
++          Profile::FromBrowserContext(contents->GetBrowserContext()));
++    }
++    ExternalProtocolHandler::LaunchUrlWithoutSecurityCheck(
++        url_, contents, initiator_document_);
++  }
++
++  // Chromium's dialog closes with its page.
++  void WebContentsDestroyed() override { Withdraw(id_, true); }
++
++ private:
++  const uint64_t id_;
++  const GURL url_;
++  const std::optional<url::Origin> origin_;
++  const content::WeakDocumentPtr initiator_document_;
++  const bool may_remember_;
++};
++
++void Withdraw(uint64_t request_id, bool notify) {
++  auto& all = AllRequests();
++  auto it = all.find(request_id);
++  if (it == all.end())
++    return;
++  std::unique_ptr<Request> request = std::move(it->second);
++  all.erase(it);
++  ExternalProtocolHandler::RecordHandleStateMetrics(
++      false, ExternalProtocolHandler::BLOCK);
++  // May run inside the request's own observer callback.
++  base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(
++      FROM_HERE, std::move(request));
++  auto& handler = CurrentHandler();
++  if (notify && handler.functions.withdrawn)
++    handler.functions.withdrawn(request_id, handler.context);
++}
++
++bool Intercept(const GURL& url,
++               content::WebContents* web_contents,
++               const std::u16string& program_name,
++               const std::optional<url::Origin>& initiating_origin,
++               content::WeakDocumentPtr initiator_document) {
++  auto& handler = CurrentHandler();
++  auto browser = web_contents
++      ? CefBrowserHostBase::GetBrowserForContents(web_contents) : nullptr;
++  if (!handler.functions.present || !browser)
++    return false;
++
++  std::vector<uint64_t> older;
++  for (const auto& [id, request] : AllRequests()) {
++    if (request->web_contents() == web_contents)
++      older.push_back(id);
++  }
++  for (uint64_t id : older)
++    Withdraw(id, true);
++
++  // As ExternalProtocolDialog decides whether to offer its checkbox.
++  Profile* profile =
++      Profile::FromBrowserContext(web_contents->GetBrowserContext());
++  const bool may_remember =
++      profile->GetPrefs()->GetBoolean(
++          prefs::kExternalProtocolDialogShowAlwaysOpenCheckbox) &&
++      ExternalProtocolHandler::MayRememberAllowDecisionsForThisOrigin(
++          base::OptionalToPtr(initiating_origin));
++
++  const uint64_t id = NextRequestID();
++  AllRequests()[id] = std::make_unique<Request>(
++      id, web_contents, url, initiating_origin, std::move(initiator_document),
++      may_remember);
++  const std::string origin =
++      initiating_origin && !initiating_origin->opaque()
++          ? initiating_origin->Serialize() : std::string();
++  // The embedder may answer before this returns.
++  handler.functions.present(id, browser->GetIdentifier(), url.spec().c_str(),
++                            origin.c_str(),
++                            base::UTF16ToUTF8(program_name).c_str(),
++                            may_remember, handler.context);
++  return true;
++}
++
++}  // namespace
++}  // namespace crack_external_protocol
++
++// Installs (or, with a null handler, removes) the embedder's prompt.
++extern "C" CEF_EXPORT bool cef_crack_external_protocol_set_handler_v1(
++    const cef_crack_external_protocol_handler_v1* functions, void* context) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto& handler = crack_external_protocol::CurrentHandler();
++  if (!functions || !functions->present || !functions->withdrawn) {
++    crack_external_protocol::SetInterceptor(nullptr);
++    std::vector<uint64_t> pending;
++    for (const auto& [id, request] : crack_external_protocol::AllRequests())
++      pending.push_back(id);
++    for (uint64_t id : pending)
++      crack_external_protocol::Withdraw(id, true);
++    handler = {};
++    return true;
++  }
++  handler.functions = *functions;
++  handler.context = context;
++  crack_external_protocol::SetInterceptor(&crack_external_protocol::Intercept);
++  return true;
++}
++
++// Answers a prompt once; false when it was already answered or withdrawn.
++extern "C" CEF_EXPORT bool cef_crack_external_protocol_respond_v1(
++    uint64_t request_id, int response) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto& all = crack_external_protocol::AllRequests();
++  auto it = all.find(request_id);
++  if (it == all.end())
++    return false;
++  std::unique_ptr<crack_external_protocol::Request> request =
++      std::move(it->second);
++  all.erase(it);
++  request->Answer(response);
++  return true;
++}
+diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+index 3a0283d..7fafb37 100644
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+@@ -171,7 +171,25 @@
+ }
+ 
+ - (NSView*)viewThatWantsHistoryOverlay {
+-  return self.nsView;
++  // As in Arc: walk the page view's
++  // superviews to its pane host and use that host's history overlay container,
++  // which sits above the pane compositor output; otherwise use the page view.
++  // Crack's pane root is an embedder view, so the pane is the nearest ancestor
++  // that directly holds the engine's CrackPaneHistoryOverlayContainerView.
++  NSView* view = self.nsView;
++  Class container_class =
++      NSClassFromString(@"CrackPaneHistoryOverlayContainerView");
++  if (container_class) {
++    for (NSView* ancestor = view.superview; ancestor;
++         ancestor = ancestor.superview) {
++      for (NSView* child in ancestor.subviews) {
++        if ([child isKindOfClass:container_class]) {
++          return child;
++        }
++      }
++    }
++  }
++  return view;
+ }
+ 
+ - (BOOL)canNavigateInDirection:(history_swiper::NavigationDirection)direction
+diff --git a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
+index e6462ce..4baa9e5 100644
+--- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
++++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
+@@ -79,13 +79,19 @@ void RenderViewContextMenuMacCocoa::Show() {
+     return;
+   }
+ 
+-  views::Widget* widget = views::Widget::GetTopLevelWidgetForNativeView(
+-      source_web_contents_->GetNativeView());
+-
+-  if (!widget || headless::IsHeadlessMode()) {
++  if (headless::IsHeadlessMode()) {
+     return;
+   }
+ 
++  // Crack pane hosting embeds the page's NSView in a native window without a
++  // views::Widget. As in Arc, a
++  // missing widget only drops the widget-derived menu params and element
++  // context; the menu is still shown from the page's own view.
++  gfx::NativeView native_view = source_web_contents_->GetNativeView();
++  views::Widget* widget =
++      native_view ? views::Widget::GetTopLevelWidgetForNativeView(native_view)
++                  : nullptr;
++
+   menu_controller_delegate_ = [[MenuControllerCocoaDelegateImpl alloc]
+       initWithParams:MenuControllerParamsForWidget(widget)];
+   menu_controller_ =
+@@ -101,7 +107,9 @@ void RenderViewContextMenuMacCocoa::Show() {
+ 
+   ui::ShowContextMenu(menu_controller_.menu, clickEvent, parent_view_,
+                       /*allow_nested_tasks=*/true,
+-                      views::ElementTrackerViews::GetContextForWidget(widget));
++                      widget ? views::ElementTrackerViews::GetContextForWidget(
++                                   widget)
++                             : ui::ElementContext());
+ }
+ 
+ bool RenderViewContextMenuMacCocoa::IsRunning() {
+diff --git a/chrome/browser/ui/views/external_protocol_dialog.cc b/chrome/browser/ui/views/external_protocol_dialog.cc
+--- a/chrome/browser/ui/views/external_protocol_dialog.cc
++++ b/chrome/browser/ui/views/external_protocol_dialog.cc
+@@ -90,6 +90,22 @@
+   const raw_ptr<ExternalProtocolDialog> dialog_;
+ };
+ 
++// Crack pane host: an embedder that presents the prompt itself. Declared in
++// cef/libcef/browser/chrome/crack_pane_host_mac.mm, which installs it.
++namespace crack_external_protocol {
++using Interceptor = bool (*)(const GURL& url,
++                             WebContents* web_contents,
++                             const std::u16string& program_name,
++                             const std::optional<url::Origin>& initiating_origin,
++                             content::WeakDocumentPtr initiator_document);
++namespace {
++Interceptor g_interceptor = nullptr;
++}  // namespace
++void SetInterceptor(Interceptor interceptor) {
++  g_interceptor = interceptor;
++}
++}  // namespace crack_external_protocol
++
+ #if !BUILDFLAG(IS_CHROMEOS)
+ // static
+ void ExternalProtocolHandler::RunExternalProtocolDialog(
+@@ -108,6 +124,15 @@
+     return;
+   }
+ 
++  // The embedder answers through the same accept and cancel paths as this
++  // dialog (crack_pane_host_mac.mm).
++  if (crack_external_protocol::g_interceptor &&
++      crack_external_protocol::g_interceptor(url, web_contents, program_name,
++                                             initiating_origin,
++                                             initiator_document)) {
++    return;
++  }
++
+   // Windowing system takes ownership.
+   new ExternalProtocolDialog(web_contents, url, program_name, initiating_origin,
+                              std::move(initiator_document));
+diff --git a/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc b/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc
+--- a/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc
++++ b/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc
+@@ -19,6 +19,7 @@
+ #include "components/content_settings/core/common/content_settings.h"
+ #include "components/content_settings/core/common/content_settings_types.h"
+ #include "components/web_modal/web_contents_modal_dialog_host.h"
++#include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -138,6 +139,15 @@
+ web_modal::WebContentsModalDialogHost*
+ BrowserWindowModalDialogDelegate::GetWebContentsModalDialogHost(
+     content::WebContents* web_contents) {
++  // Crack pane host: a page presented in an embedder window is not laid out in
++  // this browser's unshown BrowserView, so its dialogs follow the embedder.
++  if (auto* manager =
++          web_modal::WebContentsModalDialogManager::FromWebContents(
++              web_contents)) {
++    if (auto* host = manager->crack_host_override()) {
++      return host;
++    }
++  }
+   // Use BrowserWindow::GetWebContentsModalDialogHostFor which handles both
+   // tab and non-tab WebContents (e.g. DevTools) with correct fallback.
+   return BrowserWindow::FromBrowser(browser_)->GetWebContentsModalDialogHostFor(
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -105,6 +105,7 @@
+ #include "ui/gfx/native_ui_types.h"
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "chrome/browser/platform_util.h"
+ #include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
+ #include "device/fido/mac/credential_metadata.h"
+ #include "ui/views/widget/widget.h"
+@@ -1243,6 +1244,15 @@
+     // NSWindow* available in the browser process.
+     // TODO: crbug.com/364926914 - potentially do iCloud Keychain operations out
+     // of process so that they can work in PWAs.
++    return;
++  }
++
++  // Crack pane host: a page that an embedder presents in its own window is
++  // not inside a Views widget, and the browser widget is never shown. Anchor
++  // the system sheet to the window that actually contains the page.
++  if (const gfx::NativeWindow page_window =
++          platform_util::GetTopLevel(web_contents->GetNativeView())) {
++    discovery_factory->set_nswindow(page_window);
+     return;
+   }
+ 
+diff --git a/components/constrained_window/constrained_window_views.cc b/components/constrained_window/constrained_window_views.cc
+--- a/components/constrained_window/constrained_window_views.cc
++++ b/components/constrained_window/constrained_window_views.cc
+@@ -130,9 +130,11 @@
+     // be fully visible within that display. If the dialog doesn't intersect
+     // with any display clamp its position to be fully on the nearest display.
+     gfx::Rect display_rect = gfx::Rect(position, size);
++    // Crack: the display of the view the dialog is shown over, which is not
++    // the host view's display for a page shown in an embedder window.
+     const display::Display display =
+         display::Screen::Get()->GetDisplayNearestView(
+-            dialog_host->GetHostView());
++            dialog_host->GetCrackDisplayView());
+     const gfx::Rect work_area = display.work_area();
+     if (!work_area.Contains(display_rect)) {
+       display_rect.AdjustToFit(work_area);
+diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
+@@ -86,6 +86,14 @@
+   static NativeWidgetNSWindowBridge* GetFromId(
+       uint64_t bridged_native_widget_id);
+   static NativeWidgetNSWindowBridge* GetFromNSWindow(NSWindow* window);
++
++  // Crack pane host. The browser widget of a page that an embedder presents in
++  // its own window is never shown, so the widget's child-modal (tab-modal)
++  // dialogs would wait for it indefinitely. While |host_view| is set they are
++  // ordered as AppKit children of the window containing |host_view| instead.
++  // |host_view| is not retained; nil restores stock parent/child handling.
++  static void SetCrackModalChildHostView(NSWindow* widget_window,
++                                         NSView* host_view);
+ 
+   // Create an NSWindow for the specified parameters.
+   static NativeWidgetMacNSWindow* CreateNSWindow(
+@@ -421,6 +429,15 @@
+   // Return true if the delegate's modal type is window-modal. These display as
+   // a native window "sheet", and have a different lifetime to regular windows.
+   bool IsWindowModalSheet() const;
++
++  // Crack pane host: the embedder window presenting this child-modal window,
++  // or nil when stock parent/child window management applies.
++  NSWindow* CrackModalHostWindow() const;
++  // True when an ancestor, or the embedder window standing in for one, is not
++  // visible.
++  bool HasHiddenAncestor() const;
++  void AttachToCrackModalHostWindow();
++  void DetachFromCrackModalHostWindow();
+ 
+   // Show the window using -[NSApp beginSheet:..], modal for the parent window.
+   void ShowAsModalSheet();
+@@ -477,6 +494,9 @@
+       nullptr;  // Weak. If non-null, owns this.
+   std::vector<NativeWidgetNSWindowBridge*> child_windows_;
+ 
++  // See SetCrackModalChildHostView().
++  NSView* __weak crack_modal_child_host_view_;
++
+   // The size of the content area of the window most recently sent to |host_|
+   // (and its compositor).
+   gfx::Size content_dip_size_;
+diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+@@ -378,6 +378,44 @@
+     return GetFromId([widget_window bridgedNativeWidgetId]);
+   }
+   return nullptr;
++}
++
++// static
++void NativeWidgetNSWindowBridge::SetCrackModalChildHostView(
++    NSWindow* widget_window,
++    NSView* host_view) {
++  NativeWidgetNSWindowBridge* bridge = GetFromNSWindow(widget_window);
++  if (!bridge) {
++    return;
++  }
++  bridge->crack_modal_child_host_view_ = host_view;
++  // Showing or hiding a child can reenter and change the list.
++  const std::vector<NativeWidgetNSWindowBridge*> children =
++      bridge->child_windows_;
++  for (NativeWidgetNSWindowBridge* child : children) {
++    if (std::ranges::find(bridge->child_windows_, child) ==
++            bridge->child_windows_.end() ||
++        child->modal_type_ != ui::mojom::ModalType::kChild) {
++      continue;
++    }
++    NSWindow* host_window = child->CrackModalHostWindow();
++    if (!host_window) {
++      // The page left the embedder window. Keep |wants_to_be_visible_| so the
++      // dialog returns with the page.
++      child->DetachFromCrackModalHostWindow();
++      if (child->window_visible_) {
++        [child->window_ orderOut:nil];
++      }
++    } else if (child->window_visible_) {
++      child->AttachToCrackModalHostWindow();
++    } else if (child->wants_to_be_visible_) {
++      const bool activate = NSApp.active && (host_window.keyWindow ||
++                                             host_window.mainWindow);
++      child->SetVisibilityState(
++          activate ? WindowVisibilityState::kShowAndActivateWindow
++                   : WindowVisibilityState::kShowInactive);
++    }
++  }
+ }
+ 
+ // static
+@@ -487,6 +525,7 @@
+   const bool was_allowing_screenshots = ShouldAllowScreenshots();
+ 
+   // Remove from the old parent.
++  DetachFromCrackModalHostWindow();
+   if (parent_) {
+     parent_->RemoveChildWindow(this);
+     parent_ = nullptr;
+@@ -1018,6 +1057,7 @@
+     // https://crbug.com/834926.
+     // DCHECK(![window_ attachedSheet]);
+ 
++    DetachFromCrackModalHostWindow();
+     [window_ orderOut:nil];
+ 
+     if (prevent_stale_content_after_hide_) {
+@@ -1052,9 +1092,8 @@
+ 
+   // If the parent (or an ancestor) is hidden, return and wait for it to become
+   // visible.
+-  for (auto* ancestor = parent_.get(); ancestor; ancestor = ancestor->parent_) {
+-    if (!ancestor->window_visible_)
+-      return;
++  if (HasHiddenAncestor()) {
++    return;
+   }
+ 
+   // Don't activate a window during session restore, to avoid switching spaces
+@@ -1069,8 +1108,11 @@
+     return;
+   }
+ 
+-  if (parent_)
++  if (CrackModalHostWindow()) {
++    AttachToCrackModalHostWindow();
++  } else if (parent_) {
+     parent_->OrderChildren();
++  }
+ 
+   if (new_state == WindowVisibilityState::kShowAndActivateWindow) {
+     // Activate the app before `makeKeyAndOrderFront:`. If the order is
+@@ -1484,6 +1526,7 @@
+   // delegate.
+   ReleaseCapture();
+ 
++  DetachFromCrackModalHostWindow();
+   if (parent_) {
+     parent_->RemoveChildWindow(this);
+     parent_ = nullptr;
+@@ -1595,6 +1638,8 @@
+   // window - we might not need that.
+   if (window_visible_) {
+     wants_to_be_visible_ = true;
++    // AppKit can order the window back in without its embedder parent.
++    AttachToCrackModalHostWindow();
+     if (parent_ && !window_visible_)
+       parent_->OrderChildren();
+   } else {
+@@ -2232,7 +2277,16 @@
+   }
+   for (auto* child : child_windows_) {
+     if (!child->wants_to_be_visible())
++      continue;
++    // A child presented by an embedder window stays that window's child. When
++    // this (unshown) window is ordered in, taking it over would order the
++    // dialog with this window, behind the embedder window.
++    if (child->CrackModalHostWindow()) {
++      if (child->window_visible_) {
++        child->AttachToCrackModalHostWindow();
++      }
+       continue;
++    }
+     NSWindow* child_window = child->window_;
+     if (child->IsWindowModalSheet()) {
+       if (!child->window_visible_)
+@@ -2282,6 +2336,11 @@
+   const size_t child_count = child_windows_.size();
+   if (!window_visible_) {
+     for (NativeWidgetNSWindowBridge* child : child_windows_) {
++      // An embedder window presents this child; this window does not decide
++      // its visibility (HasHiddenAncestor()).
++      if (child->CrackModalHostWindow()) {
++        continue;
++      }
+       if (child->window_visible_) {
+         [child->ns_window() orderOut:nil];
+       }
+@@ -2378,6 +2437,55 @@
+   return parent_ && modal_type_ == ui::mojom::ModalType::kWindow;
+ }
+ 
++NSWindow* NativeWidgetNSWindowBridge::CrackModalHostWindow() const {
++  if (!parent_ || modal_type_ != ui::mojom::ModalType::kChild) {
++    return nil;
++  }
++  NSView* host_view = parent_->crack_modal_child_host_view_;
++  return host_view.window;
++}
++
++bool NativeWidgetNSWindowBridge::HasHiddenAncestor() const {
++  // The ancestry of an embedder-presented dialog ends at the embedder window:
++  // the unshown browser widget above it does not decide visibility.
++  for (const NativeWidgetNSWindowBridge* window = this; window->parent_;
++       window = window->parent_) {
++    if (NSWindow* host_window = window->CrackModalHostWindow()) {
++      return !host_window.visible;
++    }
++    if (!window->parent_->window_visible_) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void NativeWidgetNSWindowBridge::AttachToCrackModalHostWindow() {
++  NSWindow* host_window = CrackModalHostWindow();
++  NSWindow* current = window_.parentWindow;
++  if (!host_window || current == host_window) {
++    return;
++  }
++  // As in OrderChildren(): adding a child to a window that is not visible on
++  // the active space would switch to that space.
++  if (!host_window.visible || !host_window.onActiveSpace) {
++    return;
++  }
++  if (current) {
++    [current removeChildWindow:window_];
++  }
++  [host_window addChildWindow:window_ ordered:NSWindowAbove];
++}
++
++void NativeWidgetNSWindowBridge::DetachFromCrackModalHostWindow() {
++  // Bridged parents are handled by RemoveChildWindow() and
++  // OnVisibilityChanged(); only an embedder window is a non-bridged parent.
++  NSWindow* current = window_.parentWindow;
++  if (current && !GetFromNSWindow(current)) {
++    [current removeChildWindow:window_];
++  }
++}
++
+ void NativeWidgetNSWindowBridge::ShowAsModalSheet() {
+   // -[NSWindow beginSheet:completionHandler:] will block the UI thread while
+   // the animation runs. So that it doesn't animate a fully transparent window,
+diff --git a/components/web_modal/modal_dialog_host.h b/components/web_modal/modal_dialog_host.h
+--- a/components/web_modal/modal_dialog_host.h
++++ b/components/web_modal/modal_dialog_host.h
+@@ -34,6 +34,11 @@
+   // Returns the view against which the dialog is positioned and parented.
+   virtual gfx::NativeView GetHostView() const = 0;
+ 
++  // Crack: returns the view whose display the dialog is kept on. Defaults to
++  // the host view. A host that shows its dialogs over a page in a window other
++  // than the host view's returns the page's view.
++  virtual gfx::NativeView GetCrackDisplayView() const { return GetHostView(); }
++
+   // Returns the widget against which the dialog is positioned and parented.
+   // Used with CEF windowless rendering.
+   virtual gfx::AcceleratedWidget GetAcceleratedWidget() const {
+diff --git a/components/web_modal/web_contents_modal_dialog_manager.cc b/components/web_modal/web_contents_modal_dialog_manager.cc
+--- a/components/web_modal/web_contents_modal_dialog_manager.cc
++++ b/components/web_modal/web_contents_modal_dialog_manager.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "base/check.h"
+ #include "components/back_forward_cache/back_forward_cache_disable.h"
++#include "components/web_modal/web_contents_modal_dialog_host.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/navigation_handle.h"
+@@ -81,6 +82,18 @@
+   }
+ }
+ 
++void WebContentsModalDialogManager::SetCrackHostOverride(
++    WebContentsModalDialogHost* host,
++    bool update_dialogs) {
++  if (crack_host_override_ == host) {
++    return;
++  }
++  crack_host_override_ = host;
++  if (update_dialogs) {
++    UpdateDialogHost();
++  }
++}
++
+ void WebContentsModalDialogManager::AddObserver(Observer* observer) {
+   observer_list_.AddObserver(observer);
+ }
+diff --git a/components/web_modal/web_contents_modal_dialog_manager.h b/components/web_modal/web_contents_modal_dialog_manager.h
+--- a/components/web_modal/web_contents_modal_dialog_manager.h
++++ b/components/web_modal/web_contents_modal_dialog_manager.h
+@@ -23,6 +23,7 @@
+ 
+ namespace web_modal {
+ 
++class WebContentsModalDialogHost;
+ class WebContentsModalDialogManagerDelegate;
+ 
+ // Per-WebContents class to manage WebContents-modal dialogs.
+@@ -73,6 +74,16 @@
+   // Updates all child dialog's position to use the latest delegate host.
+   void UpdateDialogHost();
+ 
++  // Crack pane host: dialog host of a page that an embedder presents outside
++  // its browser widget. The browser's dialog delegate returns it instead of
++  // the BrowserView host. Unowned; the owner clears it before destruction.
++  // |update_dialogs| moves existing dialogs to the resulting host.
++  WebContentsModalDialogHost* crack_host_override() const {
++    return crack_host_override_;
++  }
++  void SetCrackHostOverride(WebContentsModalDialogHost* host,
++                            bool update_dialogs);
++
+   // Manages observer for when dialogs are closed as a result of page
+   // navigation.
+   void AddObserver(Observer* observer);
+@@ -134,6 +145,9 @@
+   // Delegate for notifying our owner about stuff. Not owned by us.
+   raw_ptr<WebContentsModalDialogManagerDelegate> delegate_ = nullptr;
+ 
++  // See SetCrackHostOverride().
++  raw_ptr<WebContentsModalDialogHost> crack_host_override_ = nullptr;
++
+   // All active dialogs.
+   base::circular_deque<DialogState> child_dialogs_;
+ 
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.h b/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.h
+index 1f51543..cdd389d 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.h
++++ b/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.h
+@@ -58,6 +58,10 @@ class RenderWidgetHostNSViewBridge : public mojom::RenderWidgetHostNSView,
+   // method is expected to go away).
+   RenderWidgetHostViewCocoa* GetNSView();
+ 
++  // Resume native composition when an in-process view leaves a Views layer
++  // host (Crack's pane transport). Remote Views bridges remain display-disabled.
++  void EnableDisplayForLocalHost();
++
+   // mojom::RenderWidgetHostNSView implementation.
+   void InitAsPopup(const gfx::Rect& content_rect,
+                    uint64_t popup_parent_ns_view_id) override;
+@@ -118,8 +122,8 @@ class RenderWidgetHostNSViewBridge : public mojom::RenderWidgetHostNSView,
+   // NSSharingServicePicker for the navigator.share API.
+   SharingServicePicker* __strong sharing_service_picker_;
+ 
+-  // Once set, all calls to set the background color or CALayer content will
+-  // be ignored.
++  // While hosted by a Views layer, native background/CALayer updates are ignored.
++  // EnableDisplayForLocalHost recreates the display tree on migration back.
+   bool display_disabled_ = false;
+ 
+   // The window used for popup widgets, and its helper.
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.mm b/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.mm
+index 2eda2e7..a75b895 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_ns_view_bridge.mm
+@@ -120,6 +120,15 @@ void RenderWidgetHostNSViewBridge::DisableDisplay() {
+   display_disabled_ = true;
+ }
+ 
++void RenderWidgetHostNSViewBridge::EnableDisplayForLocalHost() {
++  if (!display_disabled_)
++    return;
++  ScopedCAActionDisabler disabler;
++  display_ca_layer_tree_ =
++      std::make_unique<ui::DisplayCALayerTree>(background_layer_);
++  display_disabled_ = false;
++}
++
+ void RenderWidgetHostNSViewBridge::SetBounds(const gfx::Rect& rect) {
+   // |rect.size()| is view coordinates, |rect.origin| is screen coordinates,
+   // TODO(thakis): fix, http://crbug.com/73362
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
+index f995126..9483fef 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -404,8 +404,8 @@ void RenderWidgetHostViewMac::MigrateNSViewBridge(
+ 
+ void RenderWidgetHostViewMac::SetParentUiLayer(ui::Layer* parent_ui_layer) {
+   if (parent_ui_layer) {
+-    // The first time that we display using a parent ui::Layer, permanently
+-    // switch from drawing using Cocoa to only drawing using ui::Views. Erase
++    // While displaying using a parent ui::Layer, switch from drawing using
++    // Cocoa to only drawing using ui::Views. Erase
+     // the existing content being drawn by Cocoa (which may have been set due
+     // to races, e.g, in https://crbug.com/845807). Note that this transition
+     // must be done lazily because not all code has been updated to use
+@@ -414,6 +414,13 @@ void RenderWidgetHostViewMac::SetParentUiLayer(ui::Layer* parent_ui_layer) {
+     // changes (e.g, due to MigrateNSViewBridge), see
+     // https://crbug.com/1222976#c49.
+     ns_view_->DisableDisplay();
++  } else if (ns_view_ == in_process_ns_view_bridge_.get()) {
++    // Crack transfers this same NSView from Chrome Views to a local pane with
++    // its own compositor. MigrateNSViewBridge intentionally keeps the local
++    // bridge alive, so restore its display tree before the compositor can
++    // deliver frames. This also applies to replacement render widgets.
++    in_process_ns_view_bridge_->EnableDisplayForLocalHost();
++    ns_view_->SetBackgroundColor(GetBackgroundColor().value_or(SK_ColorWHITE));
+   }
+   if (browser_compositor_)
+     browser_compositor_->SetParentUiLayer(parent_ui_layer);
+diff --git a/ui/accelerated_widget_mac/display_ca_layer_tree.mm b/ui/accelerated_widget_mac/display_ca_layer_tree.mm
+index 62017c5..9b1c8ec 100644
+--- a/ui/accelerated_widget_mac/display_ca_layer_tree.mm
++++ b/ui/accelerated_widget_mac/display_ca_layer_tree.mm
+@@ -46,6 +46,12 @@ DisplayCALayerTree::DisplayCALayerTree(CALayer* root_layer)
+       kCALayerWidthSizable | kCALayerHeightSizable;
+ #endif
+   maybe_flipped_layer_.anchorPoint = CGPointZero;
++#if BUILDFLAG(IS_MAC)
++  // The native display tree can be recreated after Views hosted this NSView.
++  // Autoresizing only applies later size deltas, so start at the current root
++  // bounds rather than zero or display and input coordinates will diverge.
++  maybe_flipped_layer_.frame = root_layer_.bounds;
++#endif
+   [root_layer_ addSublayer:maybe_flipped_layer_];
+ 
+ #if BUILDFLAG(IS_IOS)
+@@ -80,6 +86,16 @@ void DisplayCALayerTree::UpdateCALayerTree(gfx::CALayerParams ca_layer_params) {
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  // Autoresizing applies size deltas, and AppKit/CA rounding of fractional
++  // host sizes (e.g. animated embedder frames) accumulates into a flipped
++  // layer larger than its root, shifting output up. Re-anchor it to the root.
++  if (!CGRectEqualToRect(maybe_flipped_layer_.frame, root_layer_.bounds)) {
++    ScopedCAActionDisabler disabler;
++    maybe_flipped_layer_.frame = root_layer_.bounds;
++  }
++#endif
++
+   // Remote layers are the most common case.
+   if (ca_layer_params.ca_context_id) {
+     // kCAContextMaxFencePorts is only declared for the Mac port.
+diff --git a/ui/views/controls/menu/menu_controller_cocoa_delegate_params.cc b/ui/views/controls/menu/menu_controller_cocoa_delegate_params.cc
+index 9905dd3..bbeeb2a 100644
+--- a/ui/views/controls/menu/menu_controller_cocoa_delegate_params.cc
++++ b/ui/views/controls/menu/menu_controller_cocoa_delegate_params.cc
+@@ -16,7 +16,10 @@ namespace views {
+ 
+ remote_cocoa::mojom::MenuControllerParamsPtr MenuControllerParamsForWidget(
+     Widget* widget) {
+-  auto* color_provider = widget->GetColorProvider();
++  // Crack pane hosting: a page's context menu can have no widget. As in
++  // Arc, widget-derived colors
++  // are left unset then; the remaining badge metrics are unchanged.
++  auto* color_provider = widget ? widget->GetColorProvider() : nullptr;
+   auto params = remote_cocoa::mojom::MenuControllerParams::New();
+ 
+   // The preferred font is slightly smaller and slightly more bold than the
+@@ -27,18 +30,22 @@ remote_cocoa::mojom::MenuControllerParamsPtr MenuControllerParamsForWidget(
+   params->badge_font =
+       BadgePainter::GetBadgeFont(MenuConfig::instance().font_list)
+           .GetPrimaryFont();
+-  params->badge_color =
+-      color_provider->GetColor(ui::kColorBadgeInCocoaMenuBackground);
+-  params->badge_text_color =
+-      color_provider->GetColor(ui::kColorBadgeInCocoaMenuForeground);
++  if (color_provider) {
++    params->badge_color =
++        color_provider->GetColor(ui::kColorBadgeInCocoaMenuBackground);
++    params->badge_text_color =
++        color_provider->GetColor(ui::kColorBadgeInCocoaMenuForeground);
++  }
+   params->badge_horizontal_margin = BadgePainter::kBadgeHorizontalMargin;
+   params->badge_internal_padding = BadgePainter::kBadgeInternalPadding;
+   params->badge_min_height = BadgePainter::kBadgeMinHeightCocoa;
+   params->badge_radius =
+       base::checked_cast<uint32_t>(LayoutProvider::Get()->GetCornerRadiusMetric(
+           ShapeContextTokens::kBadgeRadius));
+-  params->iph_dot_color =
+-      color_provider->GetColor(ui::kColorButtonBackgroundProminent);
++  if (color_provider) {
++    params->iph_dot_color =
++        color_provider->GetColor(ui::kColorButtonBackgroundProminent);
++  }
+   return params;
+ }
+ 
+diff --git a/ui/views/controls/webview/webview.cc b/ui/views/controls/webview/webview.cc
+index 17f6cfb..0ac71ab 100644
+--- a/ui/views/controls/webview/webview.cc
++++ b/ui/views/controls/webview/webview.cc
+@@ -412,12 +412,20 @@ void WebView::OnFocus() {
+   //   The focused HTML element becomes :focused and :focus-visible (has focus
+   //   ring).
+   //
++  // Crack pane host: the native view lives in the embedder's window, whose
++  // first responder the embedder owns. Views focus must not move it.
++  if (crack_externally_hosted_) {
++    return;
++  }
+   if (IsWebContentsAlive()) {
+     web_contents()->Focus();
+   }
+ }
+ 
+ void WebView::AboutToRequestFocusFromTabTraversal(bool reverse) {
++  if (crack_externally_hosted_) {
++    return;
++  }
+   if (IsWebContentsAlive()) {
+     web_contents()->FocusThroughTabTraversal(reverse);
+   }
+@@ -603,7 +611,7 @@ void WebView::AttachWebContentsNativeView() {
+   TRACE_EVENT0("views", "WebView::AttachWebContentsNativeView");
+   // Prevents attachment if the WebView isn't already in a Widget, or it's
+   // already attached.
+-  if (!GetWidget() || !web_contents()) {
++  if (!GetWidget() || !web_contents() || crack_externally_hosted_) {
+     return;
+   }
+ 
+@@ -637,6 +645,20 @@ void WebView::AttachWebContentsNativeView() {
+   web_contents_attached_callbacks_.Notify(this);
+ }
+ 
++void WebView::SetCrackExternallyHosted(bool externally_hosted) {
++  if (crack_externally_hosted_ == externally_hosted) {
++    return;
++  }
++  if (externally_hosted) {
++    // Release the native view before the flag blocks re-attachment.
++    DetachWebContentsNativeView();
++    crack_externally_hosted_ = true;
++    return;
++  }
++  crack_externally_hosted_ = false;
++  AttachWebContentsNativeView();
++}
++
+ void WebView::DetachWebContentsNativeView() {
+   TRACE_EVENT0("views", "WebView::DetachWebContentsNativeView");
+   if (web_contents()) {
+diff --git a/ui/views/controls/webview/webview.h b/ui/views/controls/webview/webview.h
+index b383207..38f1800 100644
+--- a/ui/views/controls/webview/webview.h
++++ b/ui/views/controls/webview/webview.h
+@@ -230,6 +230,13 @@ class WEBVIEW_EXPORT WebView : public View,
+                              const gfx::Size& new_size) override;
+ 
+   NativeViewHost* holder() { return holder_; }
++
++  // Crack pane host. While set, the WebContents native view is parented by an
++  // embedder NSView through its own ui::ViewsHostableView::Host, so this view
++  // neither attaches it to |holder_| nor forwards Views focus to it. The
++  // Browser, tab strip model and this (unshown) widget stay in place.
++  void SetCrackExternallyHosted(bool externally_hosted);
++  bool crack_externally_hosted() const { return crack_externally_hosted_; }
+   using WebContentsCreator =
+       base::RepeatingCallback<std::unique_ptr<content::WebContents>(
+           content::BrowserContext*)>;
+@@ -354,6 +361,7 @@ class WEBVIEW_EXPORT WebView : public View,
+   bool is_primary_web_contents_for_window_ = false;
+ 
+   bool lock_child_ax_tree_id_override_ = false;
++  bool crack_externally_hosted_ = false;
+   std::string host_node_replacement_id_;
+ 
+   // Minimum and maximum sizes to determine WebView bounds for auto-resizing.

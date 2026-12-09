@@ -1,0 +1,256 @@
+diff --git a/cef/libcef/browser/net_service/resource_request_handler_wrapper.cc b/cef/libcef/browser/net_service/resource_request_handler_wrapper.cc
+--- a/cef/libcef/browser/net_service/resource_request_handler_wrapper.cc
++++ b/cef/libcef/browser/net_service/resource_request_handler_wrapper.cc
+@@ -28,6 +28,7 @@
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/storage_partition_impl.h"
++#include "content/public/browser/crack_download_requests.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -203,24 +204,30 @@
+       browser->RemoveObserver(this);
+       registered_ = false;
+       browser_info_ = nullptr;
+-      NotifyOnDestroyed();
++      NotifyOnDestroyed(/*browser_only=*/true);
+     }
+ 
+     void OnContextDestroyed() override {
+       CEF_REQUIRE_UIT();
+       CefContext::Get()->RemoveObserver(this);
+       registered_ = false;
+-      NotifyOnDestroyed();
++      NotifyOnDestroyed(/*browser_only=*/false);
+     }
+ 
+    private:
+-    void NotifyOnDestroyed() {
++    void NotifyOnDestroyed(bool browser_only) {
+       if (wrapper_.MaybeValid()) {
+         // This will be a no-op if the WeakPtr is invalid.
++        // Crack: browser-only destruction keeps transfers that Chromium's
++        // download system already owns (see OnBrowserDestroyed()).
+         CEF_POST_TASK(
+             CEF_IOT,
+-            base::BindOnce(&InterceptedRequestHandlerWrapper::OnDestroyed,
+-                           wrapper_));
++            browser_only
++                ? base::BindOnce(
++                      &InterceptedRequestHandlerWrapper::OnBrowserDestroyed,
++                      wrapper_)
++                : base::BindOnce(&InterceptedRequestHandlerWrapper::OnDestroyed,
++                                 wrapper_));
+       }
+     }
+ 
+@@ -1124,6 +1131,9 @@
+                          bool& handled_externally) override {
+     CEF_REQUIRE_IOT();
+ 
++    // Crack: a navigation handed to the download system ends here as well.
++    content::CrackForgetDownloadRequest(request_id);
++
+     RequestState* state = GetState(request_id);
+     if (!state) {
+       // The request may have been aborted during initialization or canceled
+@@ -1281,12 +1291,43 @@
+     DCHECK(it != request_map_.end());
+     if (it != request_map_.end()) {
+       request_map_.erase(it);
++    }
++  }
++
++  // Crack: called when only the associated browser is destroyed (tab close).
++  // Chromium hands a navigation whose response is a download to the download
++  // manager, but CEF's proxy loader stays in its data path. Aborting it here
++  // reaches the download as ERR_ABORTED, which Chromium records as
++  // USER_CANCELED and deletes the partial file. Chrome and Arc keep such
++  // downloads running after the tab closes, so leave them alone here.
++  void OnBrowserDestroyed() {
++    CEF_REQUIRE_IOT();
++    DCHECK(init_state_);
++
++    if (shutting_down_) {
++      return;
++    }
++
++    if (init_state_->is_download_) {
++      // Every request of this factory is a download (DownloadManager-started,
++      // e.g. "Save Link As"). Only detach from the destroyed browser; keep
++      // accepting the download's own requests (resumption, redirects) and
++      // keep pending async callbacks valid. Later handler lookups fall back
++      // to the request context, as for requests without a browser.
++      init_state_->DeleteDestructionObserver();
++      init_state_->browser_ = nullptr;
++      init_state_->ResetFrame();
++      return;
+     }
++
++    DestroyRequests(/*keep_downloads=*/true);
+   }
+ 
+   // Stop accepting new requests and cancel pending/in-flight requests when the
+   // CEF context or associated browser is destroyed.
+-  void OnDestroyed() {
++  void OnDestroyed() { DestroyRequests(/*keep_downloads=*/false); }
++
++  void DestroyRequests(bool keep_downloads) {
+     CEF_REQUIRE_IOT();
+     DCHECK(init_state_);
+ 
+@@ -1310,6 +1351,23 @@
+     RequestMap request_map;
+     request_map.swap(request_map_);
+ 
++    // Crack: keep navigation responses that became downloads. Their response
++    // already started, so no async callback of this wrapper is pending for
++    // them. Detach them from the destroyed browser's handlers; their
++    // OnRequestComplete() still finds and removes the state.
++    if (keep_downloads) {
++      for (auto it = request_map.begin(); it != request_map.end();) {
++        if (content::CrackRequestBecameDownload(it->first)) {
++          it->second->handler_ = nullptr;
++          it->second->cookie_filter_ = nullptr;
++          request_map_.insert(std::move(*it));
++          it = request_map.erase(it);
++        } else {
++          ++it;
++        }
++      }
++    }
++
+     // Notify handlers for in-progress requests.
+     for (const auto& [key, value] : request_map) {
+       CallHandlerOnComplete(
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -942,6 +942,7 @@
+     "download/data_url_blob_reader.cc",
+     "download/data_url_blob_reader.h",
+     "download/download_item_utils.cc",
++    "download/crack_download_requests.cc",
+     "download/download_manager_impl.cc",
+     "download/download_manager_impl.h",
+     "download/download_request_utils.cc",
+diff --git a/content/browser/download/crack_download_requests.cc b/content/browser/download/crack_download_requests.cc
+new file mode 100644
+--- /dev/null
++++ b/content/browser/download/crack_download_requests.cc
+@@ -0,0 +1,52 @@
++// Crack engine adaptation: see engine-patches/cef/download-abort/README.md.
++
++#include "content/public/browser/crack_download_requests.h"
++
++#include "base/containers/flat_set.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++
++namespace content {
++
++namespace {
++
++struct Registry {
++  base::Lock lock;
++  base::flat_set<int32_t> ids;
++};
++
++Registry& GetRegistry() {
++  static base::NoDestructor<Registry> registry;
++  return *registry;
++}
++
++}  // namespace
++
++void CrackMarkRequestBecameDownload(int32_t request_id) {
++  if (request_id >= 0) {
++    return;
++  }
++  Registry& registry = GetRegistry();
++  base::AutoLock lock(registry.lock);
++  registry.ids.insert(request_id);
++}
++
++bool CrackRequestBecameDownload(int32_t request_id) {
++  if (request_id >= 0) {
++    return false;
++  }
++  Registry& registry = GetRegistry();
++  base::AutoLock lock(registry.lock);
++  return registry.ids.contains(request_id);
++}
++
++void CrackForgetDownloadRequest(int32_t request_id) {
++  if (request_id >= 0) {
++    return;
++  }
++  Registry& registry = GetRegistry();
++  base::AutoLock lock(registry.lock);
++  registry.ids.erase(request_id);
++}
++
++}  // namespace content
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -127,6 +127,7 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/crack_download_requests.h"
+ #include "content/public/browser/child_process_host.h"
+ #include "content/public/browser/client_hints_controller_delegate.h"
+ #include "content/public/browser/commit_deferring_condition.h"
+@@ -6734,6 +6735,9 @@
+             url_loader_client_endpoints_, response_body_,
+             std::move(*data_pipe_pair));
+       }
++      // Crack: CEF keeps this transfer alive when the tab's browser is
++      // destroyed; see engine-patches/cef/download-abort/README.md.
++      CrackMarkRequestBecameDownload(request_id_.request_id);
+       base::WeakPtr<NavigationRequest> this_ptr(weak_factory_.GetWeakPtr());
+       download_manager->InterceptNavigation(
+           std::move(resource_request), redirect_chain_, response_head_.Clone(),
+diff --git a/content/public/browser/BUILD.gn b/content/public/browser/BUILD.gn
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -169,6 +169,7 @@
+     "dom_storage_context.h",
+     "download_item_utils.h",
+     "download_manager.cc",
++    "crack_download_requests.h",
+     "download_manager.h",
+     "download_manager_delegate.cc",
+     "download_manager_delegate.h",
+diff --git a/content/public/browser/crack_download_requests.h b/content/public/browser/crack_download_requests.h
+new file mode 100644
+--- /dev/null
++++ b/content/public/browser/crack_download_requests.h
+@@ -0,0 +1,25 @@
++// Crack engine adaptation: see engine-patches/cef/download-abort/README.md.
++
++#ifndef CONTENT_PUBLIC_BROWSER_CRACK_DOWNLOAD_REQUESTS_H_
++#define CONTENT_PUBLIC_BROWSER_CRACK_DOWNLOAD_REQUESTS_H_
++
++#include <cstdint>
++
++#include "content/common/content_export.h"
++
++namespace content {
++
++// Records that the browser-initiated navigation request |request_id| was
++// handed to the download manager. Only browser-initiated (negative) ids are
++// recorded; they are unique within the browser process. Thread-safe.
++CONTENT_EXPORT void CrackMarkRequestBecameDownload(int32_t request_id);
++
++// Returns true if |request_id| was recorded and not yet forgotten.
++CONTENT_EXPORT bool CrackRequestBecameDownload(int32_t request_id);
++
++// Forgets |request_id| once its loader completes.
++CONTENT_EXPORT void CrackForgetDownloadRequest(int32_t request_id);
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_CRACK_DOWNLOAD_REQUESTS_H_

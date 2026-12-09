@@ -1,0 +1,131 @@
+diff --git a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser_host_base.cc
+--- a/cef/libcef/browser/browser_host_base.cc
++++ b/cef/libcef/browser/browser_host_base.cc
+@@ -283,6 +283,9 @@
+   // Trigger a web preferences update now that the browser is attached.
+   // This ensures that OverrideWebPreferences can access browser settings.
+   web_contents->NotifyPreferencesChanged();
++
++  // Start observing media streams that Chrome grants for this WebContents.
++  GetMediaStreamRegistrar();
+ }
+ 
+ void CefBrowserHostBase::DestroyWebContents(
+diff --git a/cef/libcef/browser/media_stream_registrar.cc b/cef/libcef/browser/media_stream_registrar.cc
+--- a/cef/libcef/browser/media_stream_registrar.cc
++++ b/cef/libcef/browser/media_stream_registrar.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/thread_util.h"
++#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ 
+ class CefMediaStreamUI : public content::MediaStreamUI {
+  public:
+@@ -53,8 +54,18 @@
+ };
+ 
+ CefMediaStreamRegistrar::CefMediaStreamRegistrar(CefBrowserHostBase* browser)
+-    : browser_(browser) {}
++    : browser_(browser),
++      capture_indicator_(MediaCaptureDevicesDispatcher::GetInstance()
++                             ->GetMediaStreamCaptureIndicator()) {
++  CEF_REQUIRE_UIT();
++  capture_indicator_->AddObserver(this);
++}
+ 
++CefMediaStreamRegistrar::~CefMediaStreamRegistrar() {
++  CEF_REQUIRE_UIT();
++  capture_indicator_->RemoveObserver(this);
++}
++
+ std::unique_ptr<content::MediaStreamUI>
+ CefMediaStreamRegistrar::MaybeCreateMediaStreamUI(bool has_video,
+                                                   bool has_audio) {
+@@ -83,9 +94,31 @@
+   NotifyMediaStreamChange();
+ }
+ 
++void CefMediaStreamRegistrar::OnIsCapturingVideoChanged(
++    content::WebContents* web_contents,
++    bool is_capturing_video) {
++  CEF_REQUIRE_UIT();
++  if (web_contents != browser_->GetWebContents()) {
++    return;
++  }
++  chrome_streams_.video = is_capturing_video;
++  NotifyMediaStreamChange();
++}
++
++void CefMediaStreamRegistrar::OnIsCapturingAudioChanged(
++    content::WebContents* web_contents,
++    bool is_capturing_audio) {
++  CEF_REQUIRE_UIT();
++  if (web_contents != browser_->GetWebContents()) {
++    return;
++  }
++  chrome_streams_.audio = is_capturing_audio;
++  NotifyMediaStreamChange();
++}
++
+ void CefMediaStreamRegistrar::NotifyMediaStreamChange() {
+-  bool video = false;
+-  bool audio = false;
++  bool video = chrome_streams_.video;
++  bool audio = chrome_streams_.audio;
+   for (const auto& [key, value] : registered_streams_) {
+     const auto& info = value;
+     if (!video) {
+diff --git a/cef/libcef/browser/media_stream_registrar.h b/cef/libcef/browser/media_stream_registrar.h
+--- a/cef/libcef/browser/media_stream_registrar.h
++++ b/cef/libcef/browser/media_stream_registrar.h
+@@ -11,15 +11,23 @@
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+ #include "content/public/browser/media_stream_request.h"
+ 
+ class CefBrowserHostBase;
+ class CefMediaStreamUI;
+ 
+-class CefMediaStreamRegistrar {
++// Tracks the media streams in use by a browser and reports changes through
++// CefDisplayHandler::OnMediaAccessChange. Streams come from two places: the
++// requests the client answered itself in OnRequestMediaAccessPermission, and
++// the camera and microphone streams Chrome granted through its own permission
++// flow when the client left the request unhandled.
++class CefMediaStreamRegistrar : public MediaStreamCaptureIndicator::Observer {
+  public:
+   explicit CefMediaStreamRegistrar(CefBrowserHostBase* browser);
++  ~CefMediaStreamRegistrar() override;
+ 
+   CefMediaStreamRegistrar(const CefMediaStreamRegistrar&) = delete;
+   CefMediaStreamRegistrar& operator=(const CefMediaStreamRegistrar&) = delete;
+@@ -37,6 +45,12 @@
+ 
+   void NotifyMediaStreamChange();
+ 
++  // MediaStreamCaptureIndicator::Observer methods:
++  void OnIsCapturingVideoChanged(content::WebContents* web_contents,
++                                 bool is_capturing_video) override;
++  void OnIsCapturingAudioChanged(content::WebContents* web_contents,
++                                 bool is_capturing_audio) override;
++
+   // Guaranteed to outlive this object.
+   const raw_ptr<CefBrowserHostBase> browser_;
+ 
+@@ -48,6 +62,11 @@
+   // Current in use media streams.
+   std::map<std::string, MediaStreamInfo> registered_streams_;
+ 
++  // Camera and microphone streams that Chrome granted for this browser's
++  // WebContents.
++  const scoped_refptr<MediaStreamCaptureIndicator> capture_indicator_;
++  MediaStreamInfo chrome_streams_{};
++
+   // Last notified media stream info.
+   MediaStreamInfo last_notified_info_{};
+ 

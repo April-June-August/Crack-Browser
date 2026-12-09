@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "uninstall-source.patch",
+  "patch_sha256": "3aaabc2fe69981ed3c025f58040a31aa54eba29d1a399b3543f5371338da9605",
+  "files": [
+    {
+      "path": "chrome/browser/extensions/api/management/chrome_management_api_delegate.cc",
+      "before": "87d6e31aed02bfc7d44f2ab22fa7a4f535bef8715e64404b05c28c9550bbcc21",
+      "after": "514219db207813cb82d8f033ad5b1f086794362677a70353d6bc16ceb43fcf07"
+    },
+    {
+      "path": "chrome/browser/extensions/extension_uninstall_dialog.cc",
+      "before": "e2c75da0de366dc25923176ba61d1fcc607d7524a98938b568c55b3b84090492",
+      "after": "7e2ab6da5a240b1ee7efc58fb80160c2fae5cc6bf7023f2a69668797a4febbf3"
+    },
+    {
+      "path": "chrome/browser/extensions/extension_uninstall_dialog.h",
+      "before": "302b82c1b1348e79c22c920654dc48f9b65ee6dc225bd6f627ddb2070b4d2350",
+      "after": "1b316b53ecfb86f0104a1a8e87007c5882131b9b85ddad83fb9fbff5cfbba1de"
+    },
+    {
+      "path": "chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc",
+      "before": "65f7eb89372b0c5a4fb2e652a403f21b818502e6c5ba481a0f358f72963de2de",
+      "after": "771d703962040328fdc48efdd2824ec28d9e9cd1c9d70857bae96ee3818be1c4"
+    }
+  ]
+}

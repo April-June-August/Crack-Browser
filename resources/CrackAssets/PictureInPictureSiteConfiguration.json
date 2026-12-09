@@ -1,0 +1,49 @@
+{
+  "pipDisallowList": [
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?app\\.slack\\.(?:[-a-zA-Z0-9:.]+)"
+    },
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?meet\\.google\\.(?:[-a-zA-Z0-9:.]+)"
+    },
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?teams\\.microsoft\\.(?:[-a-zA-Z0-9:.]+)"
+    }
+  ],
+  "pipSiteConfigs": [
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?twitch\\.(?:[-a-zA-Z0-9:.]+)",
+      "customAttributes": [
+        "disablePlayButton",
+        "disableScrubButton",
+        "disableSkipButton"
+      ]
+    },
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?meet\\.google\\.(?:[-a-zA-Z0-9:.]+)",
+      "customAttributes": [
+        "disableCloseButton"
+      ]
+    },
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?youtube\\.(?:[-a-zA-Z0-9:.]+)",
+      "customAttributes": [
+        "activatesWhenInaudible"
+      ]
+    },
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?open\\.spotify\\.(?:[-a-zA-Z0-9:.]+)",
+      "customAttributes": [
+        "disableSkipButton",
+        "disableScrubButton"
+      ]
+    },
+    {
+      "urlRegex": "^(?:https?://)?(?:www\\.)?netflix\\.(?:[-a-zA-Z0-9:.]+)",
+      "customAttributes": [
+        "disableSkipButton",
+        "disableScrubButton"
+      ]
+    }
+  ]
+}

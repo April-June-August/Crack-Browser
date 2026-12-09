@@ -1,0 +1,76 @@
+--- a/libcef/browser/devtools/devtools_controller.cc
++++ b/libcef/browser/devtools/devtools_controller.cc
+@@ -4,11 +4,17 @@
+ 
+ #include "cef/libcef/browser/devtools/devtools_controller.h"
+ 
++#include "base/functional/bind.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+ #include "cef/libcef/browser/devtools/devtools_util.h"
+ #include "cef/libcef/browser/thread_util.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/clear_site_data_utils.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/reload_type.h"
++#include "url/origin.h"
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+ #include "content/browser/media/media_web_contents_observer.h"
+ #include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+@@ -352,6 +358,55 @@
+     return false;
+   }
+ 
++  // Crack-only transport of Arc's native clear-site-data-and-reload operation.
++  // The caller cannot supply an origin, context, mask or reload target.
++  if (message.find("CrackSiteData.") != std::string_view::npos) {
++    auto request = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
++    if (request) {
++      const std::string* method = request->FindString("method");
++      auto id = request->FindInt("id");
++      if (method && id && *method == "CrackSiteData.clearAndReload") {
++        auto reply = base::BindOnce(
++            [](base::WeakPtr<CefDevToolsController> controller, int message_id,
++               bool completed) {
++              if (!controller || !controller->agent_host_) return;
++              base::DictValue response;
++              response.Set("id", message_id);
++              base::DictValue result;
++              result.Set("completed", completed);
++              response.Set("result", std::move(result));
++              std::string wire;
++              base::JSONWriter::Write(response, &wire);
++              controller->DispatchProtocolMessage(
++                  controller->agent_host_.get(), base::as_bytes(base::span(wire)));
++            }, GetWeakPtr(), *id);
++        auto* contents = inspected_contents_.get();
++        if (!contents || contents->IsBeingDestroyed()) {
++          std::move(reply).Run(false);
++          return true;
++        }
++        content::ClearSiteData(
++            contents->GetBrowserContext()->GetWeakPtr(), std::nullopt,
++            url::Origin::Create(contents->GetLastCommittedURL()),
++            content::ClearSiteDataTypeSet::All(), {},
++            /*avoid_closing_connections=*/false, std::nullopt, std::nullopt,
++            /*partitioned_state_allowed_only=*/false,
++            base::BindOnce(
++                [](base::WeakPtr<content::WebContents> contents,
++                   base::OnceCallback<void(bool)> reply) {
++                  const bool live = contents && !contents->IsBeingDestroyed();
++                  if (live) {
++                    contents->GetController().Reload(
++                        content::ReloadType::BYPASSING_CACHE,
++                        /*check_for_repost=*/false);
++                  }
++                  std::move(reply).Run(live);
++                }, contents->GetWeakPtr(), std::move(reply)));
++        return true;
++      }
++    }
++  }
++
+   // Crack's in-process CEF adapter only. These methods never reach a remote
+   // DevTools agent and expose no TCP endpoint or renderer binding.
+   if (message.find("CrackMedia.") != std::string_view::npos) {

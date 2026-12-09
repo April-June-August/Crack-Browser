@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "pip-host.patch",
+  "patch_sha256": "cd7e1cba4dbe684e833ed466ae1f090d33d103937d15c098e8c744b3fb8b770d",
+  "files": [
+    {
+      "path": "cef/libcef/browser/chrome/chrome_content_browser_client_cef.h",
+      "before": "abc3b138d978bc1c61fd581025eae513bee40122449b7ce8ed4b4244969eb458",
+      "after": "4156a02300ccabdc668300f3c0029d91f6cf2391b0b9a96f04eee3bf351890ea"
+    },
+    {
+      "path": "cef/libcef/browser/chrome/crack_pip_host.h",
+      "before": null,
+      "after": "2c9c9be47bb72fc200c34c429726bb30e8ec0c625f1f9a2a65a8c70f933b905b"
+    },
+    {
+      "path": "cef/libcef/browser/chrome/crack_pip_host_mac.mm",
+      "before": null,
+      "after": "d9ba63d88d47806e0222be1bc60b6ce5eb319bbced581369a40760690b238226"
+    },
+    {
+      "path": "cef/libcef/browser/devtools/devtools_controller.cc",
+      "before": "39dec57512f0f874953e3fc482a2a4faccfd7c97ba3da3579b5d063d7f09a346",
+      "after": "4a7db843fe47d089f0cbfb7599f0be34bbdcaf4f87d09eb419c9607e5c74efdb"
+    },
+    {
+      "path": "cef/libcef/browser/native/browser_platform_delegate_native_mac.mm",
+      "before": "3ce8914a6e27aff4d9f58d41183cd3b1d0e217ee471dfab31f363fa3ea357a30",
+      "after": "07bc7688c85ab163e066c6e90f7158edd00dd548d82b054fac4c13c4f60c730e"
+    }
+  ]
+}

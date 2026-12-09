@@ -1,0 +1,129 @@
+diff --git a/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc b/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc
+index f52cfce..de8d03d 100644
+--- a/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc
++++ b/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc
+@@ -89,6 +89,9 @@ class ManagementUninstallFunctionUninstallDialogDelegate
+     extension_uninstall_dialog_ = ExtensionUninstallDialog::Create(
+         Profile::FromBrowserContext(function->browser_context()),
+         details.GetNativeWindowForUI(), this);
++    // Crack: route the native confirmation to the requesting page.
++    extension_uninstall_dialog_->SetCrackSourceWebContents(
++        function->GetSenderWebContents());
+     bool uninstall_from_webstore =
+         (function->extension() &&
+          function->extension()->id() == kWebStoreAppId) ||
+diff --git a/chrome/browser/extensions/extension_uninstall_dialog.cc b/chrome/browser/extensions/extension_uninstall_dialog.cc
+index 72148d4..91daf58 100644
+--- a/chrome/browser/extensions/extension_uninstall_dialog.cc
++++ b/chrome/browser/extensions/extension_uninstall_dialog.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "content/public/browser/clear_site_data_utils.h"
++#include "content/public/browser/web_contents.h"
+ #include "extensions/browser/extension_dialog_auto_confirm.h"
+ #include "extensions/browser/extension_registrar.h"
+ #include "extensions/browser/extension_system.h"
+@@ -81,6 +82,17 @@ ExtensionUninstallDialog::ExtensionUninstallDialog(
+ 
+ ExtensionUninstallDialog::~ExtensionUninstallDialog() = default;
+ 
++void ExtensionUninstallDialog::SetCrackSourceWebContents(
++    content::WebContents* contents) {
++  crack_source_web_contents_ =
++      contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>();
++}
++
++content::WebContents* ExtensionUninstallDialog::crack_source_web_contents()
++    const {
++  return crack_source_web_contents_.get();
++}
++
+ void ExtensionUninstallDialog::ConfirmUninstallByExtension(
+     const scoped_refptr<const Extension>& extension,
+     const scoped_refptr<const Extension>& triggering_extension,
+diff --git a/chrome/browser/extensions/extension_uninstall_dialog.h b/chrome/browser/extensions/extension_uninstall_dialog.h
+index 7d4532e..3852248 100644
+--- a/chrome/browser/extensions/extension_uninstall_dialog.h
++++ b/chrome/browser/extensions/extension_uninstall_dialog.h
+@@ -26,6 +26,10 @@
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++namespace content {
++class WebContents;
++}
++
+ namespace ui {
+ class NativeWindowTracker;
+ }
+@@ -96,6 +100,11 @@ class ExtensionUninstallDialog : public ChromeAppIconDelegate,
+   // Called when the dialog is closing to do any book-keeping.
+   void OnDialogClosed(CloseAction action);
+ 
++  // Crack: the page that initiated the request. Every tab of a Crack window
++  // shares one top-level window, so the parent window alone cannot select the
++  // native dialog owner.
++  void SetCrackSourceWebContents(content::WebContents* contents);
++
+   base::WeakPtr<ExtensionUninstallDialog> AsWeakPtr() {
+     return weak_ptr_factory_.GetWeakPtr();
+   }
+@@ -115,6 +124,7 @@ class ExtensionUninstallDialog : public ChromeAppIconDelegate,
+       return triggering_extension_.get(); }
+   const gfx::ImageSkia& icon() const { return icon_->image_skia(); }
+   gfx::NativeWindow parent() { return parent_; }
++  content::WebContents* crack_source_web_contents() const;
+ 
+  private:
+   // Uninstalls the extension. Returns true on success, and populates `error` on
+@@ -149,6 +159,9 @@ class ExtensionUninstallDialog : public ChromeAppIconDelegate,
+   // The dialog's parent window.
+   gfx::NativeWindow parent_;
+ 
++  // Crack: see SetCrackSourceWebContents().
++  base::WeakPtr<content::WebContents> crack_source_web_contents_;
++
+   // The delegate we will call Accepted/Canceled on after confirmation dialog.
+   raw_ptr<Delegate> delegate_;
+ 
+diff --git a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
+index 0ad2145..11e5938 100644
+--- a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
++++ b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
+@@ -21,6 +21,7 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/models/dialog_model.h"
+ #include "ui/gfx/image/image_skia_operations.h"
++#include "ui/gfx/image/image_skia_rep.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+@@ -84,8 +85,13 @@ ExtensionUninstallDialogImpl::~ExtensionUninstallDialogImpl() {
+ 
+ void ExtensionUninstallDialogImpl::Show() {
+   if (crack::NativeDialogsEnabled()) {
+-    auto* bridge = crack::NativeDialogBridge::FindForParentWindow(
+-        native_profile_, parent());
++    // The requesting page owns the sheet, as for install prompts. Every tab of
++    // a Crack window shares one parent window, which is ambiguous by itself.
++    auto* contents = crack_source_web_contents();
++    auto* bridge = contents
++        ? crack::NativeDialogBridge::GetOrCreate(contents)
++        : crack::NativeDialogBridge::FindForParentWindow(
++              native_profile_, parent());
+     if (!bridge) {
+       OnDialogClosed(CLOSE_ACTION_CANCELED);
+       return;
+@@ -99,6 +105,11 @@ void ExtensionUninstallDialogImpl::Show() {
+         extensions::ui_util::GetFixupExtensionNameForUIDisplay(extension()->name()))));
+     fields.Set("primaryLabel", "Remove Extension");
+     fields.Set("cancelLabel", "Cancel");
++    // The same extension picture the install prompt carries.
++    if (!icon().isNull()) {
++      const gfx::ImageSkiaRep& rep = icon().GetRepresentation(2.0f);
++      if (!rep.is_null()) crack::SetNativeDialogIcon(fields, rep.GetBitmap());
++    }
+     // Arc's request has a Bool; it has no report-abuse action.
+     native_request_id_ = bridge->Show(std::move(fields), {"confirm", "cancel"},
+         base::BindOnce([](base::WeakPtr<ExtensionUninstallDialogImpl> dialog,

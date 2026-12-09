@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "root": "cef",
+  "patch": "detached-download-observer.patch",
+  "patch_sha256": "750b0bbbaf42503dbc42479538b2ec2e3e5925b8ed009dbae13ba5b5a761ac0c",
+  "app_abi_sha256": "43e99ff021b91fea00e59593f51749d868cf1ec0a23e6ec7140dc29745ed26a0",
+  "capability": "cef_crack_set_detached_download_observer_v1",
+  "files": [
+    {
+      "path": "libcef/browser/download_manager_delegate_impl.cc",
+      "base_sha256": "93327bbf93d9edaf023908f7240abe6e0ccd70cd331fed061fc380129e75ba0d",
+      "final_sha256": "72c96e92db96f55621f21dcab1fe4a39a8af6882c40f696efa863f34e868c652"
+    },
+    {
+      "path": "libcef/browser/download_manager_delegate_impl.h",
+      "base_sha256": "a15e9d8f30c2ce79fda523da7be41f9f1b46d87861c16e0fbcbf962574bd302a",
+      "final_sha256": "ea2ae89346175589c8ca54a63904420b85510f3c6a99fadcb2f33985cce787a7"
+    },
+    {
+      "path": "libcef/browser/CrackDetachedDownloadsABI.h",
+      "base_sha256": null,
+      "final_sha256": "43e99ff021b91fea00e59593f51749d868cf1ec0a23e6ec7140dc29745ed26a0"
+    }
+  ]
+}

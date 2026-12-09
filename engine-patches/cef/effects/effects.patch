@@ -1,0 +1,1040 @@
+diff --git a/cc/paint/color_filter.cc b/cc/paint/color_filter.cc
+index 47ceef0..015a90b 100644
+--- a/cc/paint/color_filter.cc
++++ b/cc/paint/color_filter.cc
+@@ -5,6 +5,7 @@
+ #include "cc/paint/color_filter.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <utility>
+ 
+ #include "base/check_op.h"
+@@ -129,6 +130,27 @@ class HighContrastColorFilter final : public ColorFilter {
+   SkHighContrastConfig config_;
+ };
+ 
++// Crack: see ColorFilter::MakeHSLAMatrix.
++class HSLAMatrixColorFilter final : public ColorFilter {
++ public:
++  explicit HSLAMatrixColorFilter(const std::array<float, 20>& matrix)
++      : ColorFilter(Type::kHSLAMatrix,
++                    SkColorFilters::HSLAMatrix(matrix.data())),
++        matrix_(matrix) {}
++
++ private:
++  size_t SerializedDataSize() const override {
++    return PaintOpWriter::SerializedSizeOfElements(matrix_.data(), 20);
++  }
++  void SerializeData(PaintOpWriter& writer) const override {
++    for (float f : matrix_) {
++      writer.Write(f);
++    }
++  }
++
++  std::array<float, 20> matrix_;
++};
++
+ }  // namespace
+ 
+ ColorFilter::~ColorFilter() = default;
+@@ -175,6 +197,13 @@ sk_sp<ColorFilter> ColorFilter::MakeHighContrast(
+   return sk_make_sp<HighContrastColorFilter>(config);
+ }
+ 
++sk_sp<ColorFilter> ColorFilter::MakeHSLAMatrix(const float matrix[20]) {
++  std::array<float, 20> copy;
++  // SAFETY: callers pass 20 values, as for MakeMatrix().
++  UNSAFE_BUFFERS(std::copy_n(matrix, 20u, copy.begin()));
++  return sk_make_sp<HSLAMatrixColorFilter>(copy);
++}
++
+ SkColor4f ColorFilter::FilterColor(const SkColor4f& color) const {
+   return sk_color_filter_
+              ? sk_color_filter_->filterColor4f(color, nullptr, nullptr)
+@@ -202,6 +231,16 @@ sk_sp<ColorFilter> ColorFilter::Deserialize(PaintOpReader& reader, Type type) {
+       }
+       return MakeMatrix(matrix);
+     }
++    case Type::kHSLAMatrix: {
++      float matrix[20];
++      for (float& f : matrix) {
++        reader.Read(&f);
++        if (!reader.valid()) {
++          return nullptr;
++        }
++      }
++      return MakeHSLAMatrix(matrix);
++    }
+     case Type::kBlend: {
+       SkColor4f color;
+       SkBlendMode blend_mode;
+diff --git a/cc/paint/color_filter.h b/cc/paint/color_filter.h
+index 389b55a..7ee6380 100644
+--- a/cc/paint/color_filter.h
++++ b/cc/paint/color_filter.h
+@@ -38,6 +38,9 @@ class CC_PAINT_EXPORT ColorFilter : public SkRefCnt {
+   static sk_sp<ColorFilter> MakeTable(sk_sp<SkColorTable> table);
+   static sk_sp<ColorFilter> MakeHighContrast(
+       const SkHighContrastConfig& config);
++  // Crack: a 4x5 row-major matrix applied to (H, S, L, A), as used by the
++  // per-site colour mapping (engine-patches/cef/effects/README.md).
++  static sk_sp<ColorFilter> MakeHSLAMatrix(const float matrix[20]);
+ 
+   SkColor4f FilterColor(const SkColor4f& color) const;
+ 
+@@ -60,7 +63,8 @@ class CC_PAINT_EXPORT ColorFilter : public SkRefCnt {
+     kLuma,
+     kTableARGB,
+     kHighContrast,
+-    kMaxValue = kHighContrast,
++    kHSLAMatrix,
++    kMaxValue = kHSLAMatrix,
+   };
+ 
+   explicit ColorFilter(Type type, sk_sp<SkColorFilter> sk_color_filter);
+diff --git a/cef/libcef/browser/browser_manager.cc b/cef/libcef/browser/browser_manager.cc
+index a9ba929..1e8715a 100644
+--- a/cef/libcef/browser/browser_manager.cc
++++ b/cef/libcef/browser/browser_manager.cc
+@@ -12,6 +12,9 @@
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "services/service_manager/public/cpp/binder_registry.h"
+ 
++// Crack: the per-host effects table and its private entry point.
++#include "cef/libcef/browser/crack_effects_host.cc"
++
+ CefBrowserManager::CefBrowserManager(content::ChildProcessId render_process_id)
+     : render_process_id_(render_process_id) {}
+ 
+@@ -45,6 +48,7 @@ void CefBrowserManager::GetNewRenderThreadInfo(
+     cef::mojom::BrowserManager::GetNewRenderThreadInfoCallback callback) {
+   auto info = cef::mojom::NewRenderThreadInfo::New();
+   GetCrossOriginWhitelistEntries(&info->cross_origin_whitelist_entries);
++  crack_effects::Snapshot(&info->crack_effects);
+   std::move(callback).Run(std::move(info));
+ }
+ 
+diff --git a/cef/libcef/browser/crack_effects_host.cc b/cef/libcef/browser/crack_effects_host.cc
+new file mode 100644
+index 0000000..11d0735
+--- /dev/null
++++ b/cef/libcef/browser/crack_effects_host.cc
+@@ -0,0 +1,228 @@
++// Crack: browser-process side of the per-site effects (Boosts). Compiled as
++// part of browser_manager.cc. See engine-patches/cef/effects/README.md in the
++// Crack repository.
++//
++// The embedder owns the Boosts. It hands the engine one plan per host; the
++// engine keeps the table, gives it to every renderer process when the process
++// starts, pushes later changes to the running ones, and sets the host's page
++// zoom in every loaded profile.
++
++#include <map>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/containers/flat_map.h"
++#include "base/json/json_reader.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "base/values.h"
++#include "cef/include/internal/cef_export.h"
++#include "cef/libcef/browser/thread_util.h"
++#include "cef/libcef/common/mojom/cef.mojom.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_manager_observer.h"
++#include "content/public/browser/host_zoom_map.h"
++#include "third_party/blink/public/common/page/page_zoom.h"
++
++namespace crack_effects {
++
++namespace {
++
++struct State {
++  base::Lock lock;
++  // Read on the IO thread when a renderer starts; written on the UI thread.
++  std::map<std::string, cef::mojom::CrackEffectsPtr> table GUARDED_BY(lock);
++  // Hosts whose zoom this table set. UI thread only.
++  std::map<std::string, double> zoom_factors;
++};
++
++State& GetState() {
++  static base::NoDestructor<State> state;
++  return *state;
++}
++
++// The same per-host record that manual zooming writes. A null factor returns
++// the host to the profile's default zoom.
++void SetProfileHostZoom(Profile* loaded,
++                        const std::string& host,
++                        std::optional<double> factor) {
++  std::vector<Profile*> profiles = loaded->GetAllOffTheRecordProfiles();
++  profiles.push_back(loaded);
++  for (Profile* profile : profiles) {
++    auto* map = content::HostZoomMap::GetDefaultForBrowserContext(profile);
++    map->SetZoomLevelForHost(host,
++                             factor ? blink::ZoomFactorToZoomLevel(*factor)
++                                    : map->GetDefaultZoomLevel());
++  }
++}
++
++// Gives a profile loaded after the plans were set the zooms they asked for.
++class ZoomProfileObserver final : public ProfileManagerObserver {
++ public:
++  void OnProfileAdded(Profile* profile) override {
++    for (const auto& [host, factor] : GetState().zoom_factors) {
++      SetProfileHostZoom(profile, host, factor);
++    }
++  }
++  void OnProfileManagerDestroying() override {
++    if (g_browser_process && g_browser_process->profile_manager()) {
++      g_browser_process->profile_manager()->RemoveObserver(this);
++    }
++    observing_ = false;
++  }
++
++  void EnsureObserving(ProfileManager* manager) {
++    if (!observing_) {
++      manager->AddObserver(this);
++      observing_ = true;
++    }
++  }
++
++ private:
++  bool observing_ = false;
++};
++
++void SetHostZoom(const std::string& host, std::optional<double> factor) {
++  auto* manager = g_browser_process ? g_browser_process->profile_manager()
++                                    : nullptr;
++  if (!manager) {
++    return;
++  }
++  static base::NoDestructor<ZoomProfileObserver> observer;
++  observer->EnsureObserving(manager);
++  for (Profile* loaded : manager->GetLoadedProfiles()) {
++    SetProfileHostZoom(loaded, host, factor);
++  }
++}
++
++cef::mojom::CrackEffectsPtr Parse(const base::DictValue& plan) {
++  auto effects = cef::mojom::CrackEffects::New();
++  effects->preferred_color_scheme = -1;
++  if (const base::ListValue* sheets = plan.FindList("stylesheets")) {
++    for (const base::Value& value : *sheets) {
++      const base::DictValue* sheet = value.GetIfDict();
++      const std::string* identifier =
++          sheet ? sheet->FindString("identifier") : nullptr;
++      const std::string* css = sheet ? sheet->FindString("css") : nullptr;
++      if (!identifier || !css) {
++        return nullptr;
++      }
++      effects->stylesheets.push_back(
++          cef::mojom::CrackEffectsStylesheet::New(*identifier, *css));
++    }
++  }
++  if (const base::DictValue* script = plan.FindDict("script")) {
++    const std::string* identifier = script->FindString("identifier");
++    const std::string* source = script->FindString("source");
++    if (!identifier || !source) {
++      return nullptr;
++    }
++    effects->script_identifier = *identifier;
++    effects->script_source = *source;
++  }
++  if (const base::ListValue* matrix = plan.FindList("colorMatrix")) {
++    if (matrix->size() != 20) {
++      return nullptr;
++    }
++    std::vector<float> values;
++    for (const base::Value& value : *matrix) {
++      if (!value.is_double() && !value.is_int()) {
++        return nullptr;
++      }
++      values.push_back(static_cast<float>(value.GetDouble()));
++    }
++    effects->color_matrix = std::move(values);
++  }
++  if (std::optional<bool> dark = plan.FindBool("prefersDark")) {
++    effects->preferred_color_scheme = *dark ? 1 : 0;
++  }
++  return effects;
++}
++
++}  // namespace
++
++void Snapshot(
++    std::optional<base::flat_map<std::string, cef::mojom::CrackEffectsPtr>>*
++        out) {
++  State& state = GetState();
++  base::AutoLock lock(state.lock);
++  if (state.table.empty()) {
++    return;
++  }
++  std::vector<std::pair<std::string, cef::mojom::CrackEffectsPtr>> entries;
++  for (const auto& [host, effects] : state.table) {
++    entries.emplace_back(host, effects.Clone());
++  }
++  *out = base::flat_map<std::string, cef::mojom::CrackEffectsPtr>(
++      std::move(entries));
++}
++
++bool Set(const std::string& host, const char* plan_json) {
++  CEF_REQUIRE_UIT();
++  if (host.empty()) {
++    return false;
++  }
++  cef::mojom::CrackEffectsPtr effects;
++  std::optional<double> zoom_factor;
++  if (plan_json) {
++    std::optional<base::DictValue> plan =
++        base::JSONReader::ReadDict(plan_json, base::JSON_PARSE_RFC);
++    if (!plan) {
++      return false;
++    }
++    effects = Parse(*plan);
++    if (!effects) {
++      return false;
++    }
++    zoom_factor = plan->FindDouble("zoomFactor");
++    if (zoom_factor && !(*zoom_factor > 0)) {
++      return false;
++    }
++  }
++
++  State& state = GetState();
++  {
++    base::AutoLock lock(state.lock);
++    if (effects) {
++      state.table[host] = effects.Clone();
++    } else {
++      state.table.erase(host);
++    }
++  }
++  for (content::RenderProcessHost::iterator i(
++           content::RenderProcessHost::AllHostsIterator());
++       !i.IsAtEnd(); i.Advance()) {
++    CefBrowserManager::GetRenderManagerForProcess(i.GetCurrentValue())
++        ->CrackSetEffects(host, effects ? effects.Clone() : nullptr);
++  }
++
++  // A plan without a zoom only resets the host if an earlier plan set it, so
++  // a zoom the user chose by hand is otherwise left alone.
++  if (zoom_factor) {
++    state.zoom_factors[host] = *zoom_factor;
++    SetHostZoom(host, zoom_factor);
++  } else if (state.zoom_factors.erase(host)) {
++    SetHostZoom(host, std::nullopt);
++  }
++  return true;
++}
++
++}  // namespace crack_effects
++
++// Private ABI, resolved by symbol name. UI thread only. `plan_json` is one
++// host's plan:
++//   {"stylesheets":[{"identifier":…,"css":…}], "script":{"identifier":…,
++//    "source":…}, "colorMatrix":[20 numbers], "prefersDark":bool,
++//    "zoomFactor":number}
++// with every key optional; null removes the host's effects. Returns 0 when the
++// arguments are rejected (nothing changes) or the call is off the UI thread.
++extern "C" CEF_EXPORT int cef_crack_effects_set_v1(const char* host,
++                                                   const char* plan_json) {
++  if (!CEF_CURRENTLY_ON_UIT() || !host) {
++    return 0;
++  }
++  return crack_effects::Set(host, plan_json) ? 1 : 0;
++}
+diff --git a/cef/libcef/common/mojom/cef.mojom b/cef/libcef/common/mojom/cef.mojom
+index 46aa48d..ec7402f 100644
+--- a/cef/libcef/common/mojom/cef.mojom
++++ b/cef/libcef/common/mojom/cef.mojom
+@@ -107,8 +107,28 @@ struct CrossOriginWhiteListEntry {
+   bool allow_target_subdomains;
+ };
+ 
++// Crack: what one Boost puts on the pages of its host. Applied to the main
++// frame at document start; see engine-patches/cef/effects/README.md.
++struct CrackEffectsStylesheet {
++  string identifier;
++  string css;
++};
++
++struct CrackEffects {
++  // User-origin style sheets, in order.
++  array<CrackEffectsStylesheet> stylesheets;
++  // Runs in an isolated world on page load only.
++  string? script_identifier;
++  string? script_source;
++  // 20 values: a row-major 4x5 matrix applied to (H, S, L, A).
++  array<float>? color_matrix;
++  // -1 leaves the preferred colour scheme alone, 0 is light, 1 is dark.
++  int32 preferred_color_scheme;
++};
++
+ struct NewRenderThreadInfo {
+   array<CrossOriginWhiteListEntry>? cross_origin_whitelist_entries;
++  map<string, CrackEffects>? crack_effects;
+ };
+ 
+ struct NewBrowserConfig {
+@@ -145,4 +165,8 @@ interface RenderManager {
+   // Manage cross-origin whitelist contents during the render process lifespan.
+   ModifyCrossOriginWhitelistEntry(bool add, CrossOriginWhiteListEntry entry);
+   ClearCrossOriginWhitelist();
++
++  // Crack: replaces (or, with null, removes) the effects of one host and
++  // applies the change to the pages of that host that are already open.
++  CrackSetEffects(string host, CrackEffects? effects);
+ };
+diff --git a/cef/libcef/renderer/blink_glue.cc b/cef/libcef/renderer/blink_glue.cc
+index f6bf90e..00b7a9c 100644
+--- a/cef/libcef/renderer/blink_glue.cc
++++ b/cef/libcef/renderer/blink_glue.cc
+@@ -5,6 +5,12 @@
+ 
+ #include "cef/libcef/renderer/blink_glue.h"
+ 
++#include <algorithm>
++#include <array>
++#include <optional>
++
++#include "base/compiler_specific.h"
++
+ #include "third_party/blink/public/mojom/frame/frame.mojom-blink.h"
+ #include "third_party/blink/public/mojom/v8_cache_options.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_string.h"
+@@ -29,7 +35,11 @@
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
++#include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/loader/frame_load_request.h"
++#include "third_party/blink/renderer/core/page/crack_page_effects.h"
++#include "third_party/blink/renderer/core/paint/paint_layer.h"
++#include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/script/classic_script.h"
+ #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+@@ -303,6 +313,66 @@ bool HasPluginFrameOwner(blink::WebLocalFrame* frame) {
+   return core_frame->Owner() && core_frame->Owner()->IsPlugin();
+ }
+ 
++void CrackSetPageEffects(blink::WebLocalFrame* frame,
++                       const float* hsla_matrix,
++                       int preferred_color_scheme) {
++  auto* core_frame = blink::To<blink::WebLocalFrameImpl>(frame)->GetFrame();
++  blink::Page* page = core_frame ? core_frame->GetPage() : nullptr;
++  if (!page) {
++    return;
++  }
++  blink::CrackPageEffects* effects = blink::CrackPageEffects::Get(*page);
++  if (!effects) {
++    if (!hsla_matrix && preferred_color_scheme < 0) {
++      return;
++    }
++    effects = &blink::CrackPageEffects::Ensure(*page);
++  }
++  std::optional<std::array<float, 20>> matrix;
++  if (hsla_matrix) {
++    matrix.emplace();
++    // SAFETY: the caller passes 20 values.
++    UNSAFE_BUFFERS(std::copy_n(hsla_matrix, 20u, matrix->begin()));
++  }
++  std::optional<blink::mojom::blink::PreferredColorScheme> scheme;
++  if (preferred_color_scheme >= 0) {
++    scheme = preferred_color_scheme
++                 ? blink::mojom::blink::PreferredColorScheme::kDark
++                 : blink::mojom::blink::PreferredColorScheme::kLight;
++  }
++  if (effects->SetColorMatrix(matrix)) {
++    page->InvalidatePaint();
++    // The view's backdrop may already be painted and cached (a document is
++    // painted before its root element exists, which is before this runs), and
++    // its display item clients are not covered by the subtree invalidation.
++    for (blink::Frame* f = page->MainFrame(); f; f = f->Tree().TraverseNext()) {
++      auto* local_frame = blink::DynamicTo<blink::LocalFrame>(f);
++      blink::LayoutView* view =
++          local_frame ? local_frame->ContentLayoutObject() : nullptr;
++      if (!view) {
++        continue;
++      }
++      const auto reason = blink::PaintInvalidationReason::kBackground;
++      if (view->Layer()) {
++        view->Layer()->SetNeedsRepaint();
++      }
++      static_cast<const blink::DisplayItemClient*>(view)->Invalidate(reason);
++      if (auto* scrollable_area = view->GetScrollableArea()) {
++        scrollable_area->GetScrollingBackgroundDisplayItemClient().Invalidate(
++            reason);
++      }
++    }
++  }
++  if (effects->SetPreferredColorScheme(scheme)) {
++    // What Page::InvalidateColorScheme() (private) does for each document.
++    for (blink::Frame* f = page->MainFrame(); f; f = f->Tree().TraverseNext()) {
++      if (auto* local_frame = blink::DynamicTo<blink::LocalFrame>(f)) {
++        local_frame->GetDocument()->ColorSchemeChanged();
++      }
++    }
++  }
++}
++
+ // Based on WebLocalFrameImpl::StartNavigation which was removed in
+ // https://crrev.com/de4fc2a5fe.
+ void StartNavigation(blink::WebLocalFrame* frame,
+diff --git a/cef/libcef/renderer/blink_glue.h b/cef/libcef/renderer/blink_glue.h
+index 0484029..990b368 100644
+--- a/cef/libcef/renderer/blink_glue.h
++++ b/cef/libcef/renderer/blink_glue.h
+@@ -119,6 +119,14 @@ BLINK_EXPORT bool ResponseWasCached(const blink::WebURLResponse& response);
+ // Returns true if the frame owner is a plugin.
+ BLINK_EXPORT bool HasPluginFrameOwner(blink::WebLocalFrame* frame);
+ 
++// Crack: page-wide Boost effects of the page that `frame` belongs to.
++// `hsla_matrix` is 20 values (row-major 4x5 over H, S, L, A) or null for no
++// colour mapping. `preferred_color_scheme` is -1 (not forced), 0 (light) or
++// 1 (dark). Repaints and re-evaluates the colour scheme only on a change.
++BLINK_EXPORT void CrackSetPageEffects(blink::WebLocalFrame* frame,
++                                    const float* hsla_matrix,
++                                    int preferred_color_scheme);
++
+ BLINK_EXPORT void StartNavigation(blink::WebLocalFrame* frame,
+                                   const blink::WebURLRequest& request);
+ 
+diff --git a/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.cc b/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.cc
+index 1cb197c..b35ebc4 100644
+--- a/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.cc
++++ b/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.cc
+@@ -11,6 +11,7 @@
+ #include "chrome/renderer/printing/chrome_print_render_frame_helper_delegate.h"
+ #include "content/public/renderer/render_frame.h"
+ #include "content/public/renderer/render_thread.h"
++#include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_view.h"
+ 
+ ChromeContentRendererClientCef::ChromeContentRendererClientCef()
+@@ -113,6 +114,20 @@ void ChromeContentRendererClientCef::ExposeInterfacesToBrowser(
+   render_manager_->ExposeInterfacesToBrowser(binders);
+ }
+ 
++void ChromeContentRendererClientCef::RunScriptsAtDocumentStart(
++    content::RenderFrame* render_frame) {
++  // The extensions' document-start scripts run first and may remove the
++  // frame, so it is looked up again afterwards.
++  const blink::LocalFrameToken token =
++      render_frame->GetWebFrame()->GetLocalFrameToken();
++  ChromeContentRendererClient::RunScriptsAtDocumentStart(render_frame);
++  blink::WebLocalFrame* frame = blink::WebLocalFrame::FromFrameToken(token);
++  render_frame = frame ? content::RenderFrame::FromWebFrame(frame) : nullptr;
++  if (render_frame) {
++    render_manager_->CrackApplyEffectsAtDocumentStart(render_frame);
++  }
++}
++
+ void ChromeContentRendererClientCef::OnBrowserCreated(
+     blink::WebView* web_view,
+     const cef::BrowserConfig& config) {
+diff --git a/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.h b/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.h
+index 7275eae..019369f 100644
+--- a/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.h
++++ b/cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.h
+@@ -49,6 +49,7 @@ class ChromeContentRendererClientCef : public ChromeContentRendererClient {
+   void DevToolsAgentAttached() override;
+   void DevToolsAgentDetached() override;
+   void ExposeInterfacesToBrowser(mojo::BinderMap* binders) override;
++  void RunScriptsAtDocumentStart(content::RenderFrame* render_frame) override;
+ 
+  private:
+   void OnBrowserCreated(blink::WebView* web_view,
+diff --git a/cef/libcef/renderer/crack_effects_agent.cc b/cef/libcef/renderer/crack_effects_agent.cc
+new file mode 100644
+index 0000000..a63b141
+--- /dev/null
++++ b/cef/libcef/renderer/crack_effects_agent.cc
+@@ -0,0 +1,127 @@
++// Crack: renderer-process side of the per-site effects (Boosts). Compiled as
++// part of render_manager.cc. See engine-patches/cef/effects/README.md in the
++// Crack repository.
++//
++// Everything is applied to main frames only, when the document is created
++// (after the extensions' document-start scripts) and again when the browser
++// process changes the host's plan. Scripts run on page load only.
++
++#include "chrome/common/chrome_isolated_world_ids.h"
++#include "content/public/renderer/render_frame.h"
++#include "content/public/renderer/render_frame_visitor.h"
++#include "third_party/blink/public/platform/web_string.h"
++#include "third_party/blink/public/platform/web_url.h"
++#include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/public/web/web_local_frame.h"
++#include "third_party/blink/public/web/web_script_source.h"
++#include "url/gurl.h"
++
++namespace {
++
++// Exact, case-sensitive host of the frame's document; no port.
++std::string CrackHostOf(blink::WebLocalFrame* frame) {
++  return GURL(frame->GetDocument().Url()).GetHost();
++}
++
++void CrackRemoveStylesheets(blink::WebLocalFrame* frame,
++                          const cef::mojom::CrackEffects& effects) {
++  blink::WebDocument document = frame->GetDocument();
++  for (const auto& sheet : effects.stylesheets) {
++    document.RemoveInsertedStyleSheet(
++        blink::WebString::FromUtf8(sheet->identifier),
++        blink::WebCssOrigin::kUser);
++  }
++}
++
++// Style sheets, then the script, then the colour mapping and colour scheme.
++// A null plan clears the page-wide parts.
++void CrackApply(blink::WebLocalFrame* frame,
++              const cef::mojom::CrackEffects* effects,
++              bool run_script) {
++  if (effects) {
++    blink::WebDocument document = frame->GetDocument();
++    for (const auto& sheet : effects->stylesheets) {
++      const blink::WebStyleSheetKey key =
++          blink::WebString::FromUtf8(sheet->identifier);
++      document.InsertStyleSheet(blink::WebString::FromUtf8(sheet->css), &key,
++                                blink::WebCssOrigin::kUser);
++    }
++    if (run_script && effects->script_source) {
++      const GURL url("crack://effect/" +
++                     effects->script_identifier.value_or(std::string()));
++      frame->ExecuteScriptInIsolatedWorld(
++          ISOLATED_WORLD_ID_CRACK_EFFECTS,
++          blink::WebScriptSource(
++              blink::WebString::FromUtf8(*effects->script_source), url),
++          blink::BackForwardCacheAware::kAllow);
++    }
++  }
++  const float* matrix = nullptr;
++  if (effects && effects->color_matrix &&
++      effects->color_matrix->size() == 20) {
++    matrix = effects->color_matrix->data();
++  }
++  blink_glue::CrackSetPageEffects(
++      frame, matrix, effects ? effects->preferred_color_scheme : -1);
++}
++
++class CrackLiveUpdate final : public content::RenderFrameVisitor {
++ public:
++  CrackLiveUpdate(const std::string& host,
++                const cef::mojom::CrackEffects* previous,
++                const cef::mojom::CrackEffects* next)
++      : host_(host), previous_(previous), next_(next) {}
++
++  bool Visit(content::RenderFrame* render_frame) override {
++    if (!render_frame->IsMainFrame()) {
++      return true;
++    }
++    blink::WebLocalFrame* frame = render_frame->GetWebFrame();
++    if (!frame || CrackHostOf(frame) != host_) {
++      return true;
++    }
++    if (previous_) {
++      CrackRemoveStylesheets(frame, *previous_);
++    }
++    CrackApply(frame, next_, /*run_script=*/false);
++    return true;
++  }
++
++ private:
++  const std::string& host_;
++  const cef::mojom::CrackEffects* const previous_;
++  const cef::mojom::CrackEffects* const next_;
++};
++
++}  // namespace
++
++void CefRenderManager::CrackSetEffects(const std::string& host,
++                                     cef::mojom::CrackEffectsPtr effects) {
++  auto it = crack_effects_.find(host);
++  CrackLiveUpdate update(host, it == crack_effects_.end() ? nullptr : it->second.get(),
++                       effects.get());
++  content::RenderFrame::ForEach(&update);
++  if (effects) {
++    crack_effects_[host] = std::move(effects);
++  } else if (it != crack_effects_.end()) {
++    crack_effects_.erase(it);
++  }
++}
++
++void CefRenderManager::CrackApplyEffectsAtDocumentStart(
++    content::RenderFrame* render_frame) {
++  if (!render_frame->IsMainFrame()) {
++    return;
++  }
++  blink::WebLocalFrame* frame = render_frame->GetWebFrame();
++  if (!frame) {
++    return;
++  }
++  const std::string host = CrackHostOf(frame);
++  if (host.empty()) {
++    return;
++  }
++  auto it = crack_effects_.find(host);
++  CrackApply(frame, it == crack_effects_.end() ? nullptr : it->second.get(),
++           /*run_script=*/true);
++}
+diff --git a/cef/libcef/renderer/render_manager.cc b/cef/libcef/renderer/render_manager.cc
+index 5012d60..51b7eef 100644
+--- a/cef/libcef/renderer/render_manager.cc
++++ b/cef/libcef/renderer/render_manager.cc
+@@ -94,6 +94,11 @@ void CefRenderManager::RenderThreadConnected() {
+     cross_origin_whitelist_entries_.swap(
+         *params->cross_origin_whitelist_entries);
+   }
++  if (params->crack_effects) {
++    for (auto& [host, effects] : *params->crack_effects) {
++      crack_effects_[host] = std::move(effects);
++    }
++  }
+ 
+   WebKitInitialized();
+ }
+@@ -215,6 +220,9 @@ void CefRenderManager::ClearCrossOriginWhitelist() {
+   blink::WebSecurityPolicy::ClearOriginAccessList();
+ }
+ 
++// Crack: the renderer side of the per-site effects.
++#include "cef/libcef/renderer/crack_effects_agent.cc"
++
+ void CefRenderManager::WebKitInitialized() {
+   const base::CommandLine* command_line =
+       base::CommandLine::ForCurrentProcess();
+diff --git a/cef/libcef/renderer/render_manager.h b/cef/libcef/renderer/render_manager.h
+index c6dc124..52cce4f 100644
+--- a/cef/libcef/renderer/render_manager.h
++++ b/cef/libcef/renderer/render_manager.h
+@@ -61,6 +61,10 @@ class CefRenderManager : public cef::mojom::RenderManager {
+   void DevToolsAgentDetached();
+   void ExposeInterfacesToBrowser(mojo::BinderMap* binders);
+ 
++  // Crack: applies the host's Boost effects to a main frame whose document
++  // has just been created.
++  void CrackApplyEffectsAtDocumentStart(content::RenderFrame* render_frame);
++
+   // Returns the browser associated with the specified RenderView.
+   CefRefPtr<CefBrowserImpl> GetBrowserForView(blink::WebView* view);
+ 
+@@ -85,6 +89,8 @@ class CefRenderManager : public cef::mojom::RenderManager {
+       bool add,
+       cef::mojom::CrossOriginWhiteListEntryPtr entry) override;
+   void ClearCrossOriginWhitelist() override;
++  void CrackSetEffects(const std::string& host,
++                     cef::mojom::CrackEffectsPtr effects) override;
+ 
+   void WebKitInitialized();
+ 
+@@ -109,6 +115,9 @@ class CefRenderManager : public cef::mojom::RenderManager {
+   using BrowserMap = std::map<blink::WebView*, CefRefPtr<CefBrowserImpl>>;
+   BrowserMap browsers_;
+ 
++  // Crack: Boost effects by host, kept in step with the browser process.
++  std::map<std::string, cef::mojom::CrackEffectsPtr> crack_effects_;
++
+   // Map of RenderView poiners to CefExcludedView implementations.
+   using ExcludedViewMap =
+       std::map<blink::WebView*, std::unique_ptr<CefExcludedView>>;
+diff --git a/chrome/common/chrome_isolated_world_ids.h b/chrome/common/chrome_isolated_world_ids.h
+index 846e477..3607e27 100644
+--- a/chrome/common/chrome_isolated_world_ids.h
++++ b/chrome/common/chrome_isolated_world_ids.h
+@@ -24,6 +24,9 @@ enum ChromeIsolatedWorldIDs {
+   ISOLATED_WORLD_ID_APPLESCRIPT,
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++  // Crack: isolated world for the user scripts of per-site Boosts.
++  ISOLATED_WORLD_ID_CRACK_EFFECTS,
++
+   // Numbers for isolated worlds for extensions are set in
+   // extensions/renderer/script_injection.cc, and are are greater than or equal
+   // to this number.
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index e838a11..9f699e4 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -115,6 +115,7 @@
+ #include "third_party/blink/renderer/core/layout/list/layout_inline_list_item.h"
+ #include "third_party/blink/renderer/core/layout/list/layout_list_item.h"
+ #include "third_party/blink/renderer/core/loader/render_blocking_resource_manager.h"
++#include "third_party/blink/renderer/core/page/crack_page_effects.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/page/page_popup_controller.h"
+ #include "third_party/blink/renderer/core/preferences/preference_overrides.h"
+@@ -4472,6 +4473,13 @@ void StyleEngine::UpdateColorScheme() {
+       preferred_color_scheme_;
+   if (GetDocument().IsInMainFrame()) {
+     preferred_color_scheme_ = settings->GetPreferredColorScheme();
++    // Crack: a per-site Boost can fix the scheme the page sees.
++    if (CrackPageEffects* effects =
++            CrackPageEffects::Get(*GetDocument().GetPage())) {
++      if (auto scheme = effects->PreferredColorScheme()) {
++        preferred_color_scheme_ = *scheme;
++      }
++    }
+   } else {
+     preferred_color_scheme_ = owner_preferred_color_scheme_;
+   }
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 52c020a..c354b8a 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -143,6 +143,7 @@
+ #include "third_party/blink/renderer/core/mobile_metrics/tap_friendliness_checker.h"
+ #include "third_party/blink/renderer/core/page/autoscroll_controller.h"
+ #include "third_party/blink/renderer/core/page/chrome_client.h"
++#include "third_party/blink/renderer/core/page/crack_page_effects.h"
+ #include "third_party/blink/renderer/core/page/focus_controller.h"
+ #include "third_party/blink/renderer/core/page/frame_tree.h"
+ #include "third_party/blink/renderer/core/page/link_highlight.h"
+@@ -3307,6 +3308,12 @@ void LocalFrameView::PaintTree(
+                              paint_controller_persistent_data_.Get(),
+                              benchmark_mode);
+     GraphicsContext graphics_context(*paint_controller);
++    // Crack: hand the page's per-site colour mapping to this paint.
++    if (Page* page = GetFrame().GetPage()) {
++      if (CrackPageEffects* effects = CrackPageEffects::Get(*page)) {
++        graphics_context.SetCraColorFilter(effects->ColorFilter());
++      }
++    }
+ 
+     // Draw the WebXR DOM overlay if present.
+     if (PaintLayer* full_screen_layer = GetXROverlayLayer()) {
+diff --git a/third_party/blink/renderer/core/page/crack_page_effects.h b/third_party/blink/renderer/core/page/crack_page_effects.h
+new file mode 100644
+index 0000000..f700217
+--- /dev/null
++++ b/third_party/blink/renderer/core/page/crack_page_effects.h
+@@ -0,0 +1,79 @@
++// Crack: page-wide effects of a per-site Boost. See
++// engine-patches/cef/effects/README.md in the Crack repository.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_PAGE_CRACK_PAGE_EFFECTS_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_PAGE_CRACK_PAGE_EFFECTS_H_
++
++#include <array>
++#include <optional>
++
++#include "cc/paint/color_filter.h"
++#include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-blink.h"
++#include "third_party/blink/renderer/core/page/page.h"
++#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/supplementable.h"
++#include "third_party/skia/include/core/SkRefCnt.h"
++
++namespace blink {
++
++// Held by the Page, so every frame painted in this process for that page gets
++// the colour mapping, whatever the frame's own address is. A page whose main
++// frame lives in another process never has one.
++class CrackPageEffects final : public GarbageCollected<CrackPageEffects>,
++                             public Supplement<Page> {
++ public:
++  inline static const char kSupplementName[] = "CrackPageEffects";
++
++  static CrackPageEffects* Get(const Page& page) {
++    return Supplement<Page>::From<CrackPageEffects>(page);
++  }
++  static CrackPageEffects& Ensure(Page& page) {
++    CrackPageEffects* effects = Get(page);
++    if (!effects) {
++      effects = MakeGarbageCollected<CrackPageEffects>(page);
++      ProvideTo(page, effects);
++    }
++    return *effects;
++  }
++
++  explicit CrackPageEffects(Page& page) : Supplement<Page>(page) {}
++
++  // The colour mapping, or null. Returns true if it changed.
++  bool SetColorMatrix(const std::optional<std::array<float, 20>>& matrix) {
++    if (matrix == color_matrix_) {
++      return false;
++    }
++    color_matrix_ = matrix;
++    color_filter_ =
++        matrix ? cc::ColorFilter::MakeHSLAMatrix(matrix->data()) : nullptr;
++    return true;
++  }
++  const sk_sp<cc::ColorFilter>& ColorFilter() const { return color_filter_; }
++
++  // The preferred colour scheme the page sees while the Boost is on.
++  bool SetPreferredColorScheme(
++      std::optional<mojom::blink::PreferredColorScheme> scheme) {
++    if (scheme == preferred_color_scheme_) {
++      return false;
++    }
++    preferred_color_scheme_ = scheme;
++    return true;
++  }
++  std::optional<mojom::blink::PreferredColorScheme> PreferredColorScheme()
++      const {
++    return preferred_color_scheme_;
++  }
++
++  void Trace(Visitor* visitor) const override {
++    Supplement<Page>::Trace(visitor);
++  }
++
++ private:
++  std::optional<std::array<float, 20>> color_matrix_;
++  sk_sp<cc::ColorFilter> color_filter_;
++  std::optional<mojom::blink::PreferredColorScheme> preferred_color_scheme_;
++};
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_PAGE_CRACK_PAGE_EFFECTS_H_
+diff --git a/third_party/blink/renderer/platform/graphics/gradient.cc b/third_party/blink/renderer/platform/graphics/gradient.cc
+index 71c0d5f..c1ac075 100644
+--- a/third_party/blink/renderer/platform/graphics/gradient.cc
++++ b/third_party/blink/renderer/platform/graphics/gradient.cc
+@@ -337,6 +337,11 @@ sk_sp<PaintShader> Gradient::CreateShaderInternal(
+           color, DarkModeFilter::ElementRole::kBackground);
+     }
+   }
++  if (crack_color_filter_) {
++    for (auto& color : colors) {
++      color = crack_color_filter_->FilterColor(color);
++    }
++  }
+   sk_sp<PaintShader> shader = CreateShader(
+       colors, pos, tile, ResolveSkInterpolation(), local_matrix, colors.back());
+   DCHECK(shader);
+@@ -351,6 +356,10 @@ void Gradient::ApplyToFlags(cc::PaintFlags& flags,
+     is_dark_mode_enabled_ = draw_options.apply_dark_mode;
+     cached_shader_.reset();
+   }
++  if (crack_color_filter_.get() != draw_options.crack_color_filter.get()) {
++    crack_color_filter_ = draw_options.crack_color_filter;
++    cached_shader_.reset();
++  }
+   if (!cached_shader_ || local_matrix != cached_shader_->GetLocalMatrix() ||
+       flags.getColorFilter().get() != color_filter_.get()) {
+     color_filter_ = flags.getColorFilter();
+diff --git a/third_party/blink/renderer/platform/graphics/gradient.h b/third_party/blink/renderer/platform/graphics/gradient.h
+index a908e6f..3f4272e 100644
+--- a/third_party/blink/renderer/platform/graphics/gradient.h
++++ b/third_party/blink/renderer/platform/graphics/gradient.h
+@@ -181,6 +181,8 @@ class PLATFORM_EXPORT Gradient {
+ 
+   mutable bool stops_sorted_ = true;
+   bool is_dark_mode_enabled_ = false;
++  // Crack: per-site colour mapping applied to the colour stops.
++  sk_sp<cc::ColorFilter> crack_color_filter_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/graphics/graphics_context.cc b/third_party/blink/renderer/platform/graphics/graphics_context.cc
+index f9ef9a1..915078b 100644
+--- a/third_party/blink/renderer/platform/graphics/graphics_context.cc
++++ b/third_party/blink/renderer/platform/graphics/graphics_context.cc
+@@ -190,16 +190,33 @@ class GraphicsContext::DarkModeFlags final {
+   DarkModeFlags(GraphicsContext* context,
+                 const AutoDarkMode& auto_dark_mode,
+                 const cc::PaintFlags& flags) {
++    flags_ = &flags;
+     if (auto_dark_mode.enabled && !context->IsAutoDarkModePaused()) {
+       dark_mode_flags_ = context->GetDarkModeFilter()->ApplyToFlagsIfNeeded(
+           flags, auto_dark_mode.role,
+           SkColor4f::FromColor(auto_dark_mode.contrast_color));
+       if (dark_mode_flags_) {
+         flags_ = &dark_mode_flags_.value();
+-        return;
+       }
+     }
+-    flags_ = &flags;
++    // Crack: per-site colour mapping. A plain paint has its colour mapped
++    // here, in sRGB. A paint with a shader (tiled image, SVG gradient or
++    // pattern) keeps its shader and gets the mapping as a colour filter, which
++    // then runs when the paint is rasterized.
++    if (const sk_sp<cc::ColorFilter>& mapping = context->CrackColorFilter()) {
++      if (!dark_mode_flags_) {
++        dark_mode_flags_ = *flags_;
++      }
++      cc::PaintFlags& mapped = dark_mode_flags_.value();
++      if (mapped.HasShader()) {
++        if (!mapped.getColorFilter()) {
++          mapped.setColorFilter(mapping);
++        }
++      } else {
++        mapped.setColor(mapping->FilterColor(mapped.getColor4f()));
++      }
++      flags_ = &mapped;
++    }
+   }
+ 
+   // NOLINTNEXTLINE(google-explicit-constructor)
+@@ -538,6 +555,7 @@ void GraphicsContext::DrawImage(
+                                 should_respect_image_orientation, clamping_mode,
+                                 decode_mode, auto_dark_mode.enabled,
+                                 image_node_animation_info);
++  draw_options.crack_color_filter = crack_color_filter_;
+   image.Draw(canvas_, image_flags, dest, src, draw_options);
+   SetImagePainted(report_paint_timing);
+ }
+@@ -576,6 +594,7 @@ void GraphicsContext::DrawImageRRect(
+   ImageDrawOptions draw_options(
+       dark_mode_filter, sampling, respect_orientation, clamping_mode,
+       decode_mode, auto_dark_mode.enabled, image_node_animation_info);
++  draw_options.crack_color_filter = crack_color_filter_;
+ 
+   bool use_shader = (visible_src == src_rect) &&
+                     (respect_orientation == kDoNotRespectImageOrientation ||
+@@ -654,6 +673,7 @@ void GraphicsContext::DrawImageTiled(
+                                 Image::kClampImageToSourceRect,
+                                 Image::kSyncDecode, auto_dark_mode.enabled,
+                                 image_node_animation_info);
++  draw_options.crack_color_filter = crack_color_filter_;
+   image.DrawPattern(*this, image_flags, dest_rect, tiling_info, draw_options);
+   SetImagePainted(report_paint_timing);
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/graphics_context.h b/third_party/blink/renderer/platform/graphics/graphics_context.h
+index aef17b9..aa590b7 100644
+--- a/third_party/blink/renderer/platform/graphics/graphics_context.h
++++ b/third_party/blink/renderer/platform/graphics/graphics_context.h
+@@ -117,6 +117,9 @@ struct ImageDrawOptions {
+   Image::ImageDecodingMode decode_mode = Image::kSyncDecode;
+   bool apply_dark_mode = false;
+   const ImageNodeAnimationInfo* image_node_animation_info = nullptr;
++  // Crack: the per-site colour mapping of the paint this image is drawn in.
++  // Only generated images with colours of their own (gradients) use it.
++  sk_sp<cc::ColorFilter> crack_color_filter;
+ };
+ 
+ struct AutoDarkMode {
+@@ -200,6 +203,17 @@ class PLATFORM_EXPORT GraphicsContext {
+   DarkModeFilter* GetDarkModeFilterForImage(
+       const ImageAutoDarkMode& auto_dark_mode);
+ 
++  // Crack: the per-site colour mapping (a Boost's colour scheme) for this
++  // paint, or null. Paint colours are mapped as they are recorded; paints
++  // that carry a shader get the mapping as a colour filter instead. Shadows,
++  // images drawn as images and native-theme controls are not touched.
++  void SetCraColorFilter(sk_sp<cc::ColorFilter> filter) {
++    crack_color_filter_ = std::move(filter);
++  }
++  const sk_sp<cc::ColorFilter>& CrackColorFilter() const {
++    return crack_color_filter_;
++  }
++
+   // Pushes a dark mode inversion pause state on construction and pops it on
+   // destruction, guaranteeing pushes and pops are always balanced. See the
+   // comment on IsAutoDarkModePaused() for the semantics of the pause states.
+@@ -593,6 +607,7 @@ class PLATFORM_EXPORT GraphicsContext {
+ #endif
+ 
+   std::unique_ptr<DarkModeFilter> dark_mode_filter_;
++  sk_sp<cc::ColorFilter> crack_color_filter_;
+ 
+   Vector<bool> auto_dark_mode_states_;
+   bool printing_ = false;

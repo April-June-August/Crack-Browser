@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "effects.patch",
+  "patch_sha256": "750fa5233901a417011ff802c7d68f0b45e7d077187997ecfc038d39ac0001f6",
+  "files": [
+    {
+      "path": "cc/paint/color_filter.cc",
+      "before": "d871742101235ae297caaacaf9517250657f0ae77397002c113b5536cc593fc8",
+      "after": "3255e791d0ee18a91a1d70913f8b253807d0a7ea3a71a1a27e30dff5e4a5523e"
+    },
+    {
+      "path": "cc/paint/color_filter.h",
+      "before": "9f700fe8207e2b911614fb66f336742595fb57549288ea63c3264ec959089c8a",
+      "after": "c58e8a3cd7888516bb6fa56d92a3f229ef5756702f80f93df8638daed5d3b5d7"
+    },
+    {
+      "path": "cef/libcef/browser/browser_manager.cc",
+      "before": "09865d90b5b2ca42f79038e2b43b032227ebba3d7078104d5085cbfed9d8e21f",
+      "after": "96062b28c514c9dbe79b4a90a050ec19799cc2dcb67537e8a3cca2c8bc47adc7"
+    },
+    {
+      "path": "cef/libcef/browser/crack_effects_host.cc",
+      "before": null,
+      "after": "1e3a9ec9cdffb2b499f825ae3c40ffff6b42f865eeb9490d36c14df665cb4e63"
+    },
+    {
+      "path": "cef/libcef/common/mojom/cef.mojom",
+      "before": "a1633567c792625379e54952c1e6a6d75378cfba45e508edc2728965e0f0b11f",
+      "after": "ea861dfdc656a783c3f9b10ad0b37e0e182ab553ddbf270ef61e19d3b1c9a255"
+    },
+    {
+      "path": "cef/libcef/renderer/blink_glue.cc",
+      "before": "6227bca3c8fc5d15707a9ad08b041e3566e3975bc3cec88a796b273878eb13ee",
+      "after": "cd1c7decf8992afbb1bf36a92e5159ac7cdec9820396ec77f0144cf93ef6a552"
+    },
+    {
+      "path": "cef/libcef/renderer/blink_glue.h",
+      "before": "e605be85df046cda82f11a0754a40c5b5d8ee5ee396977b31764b86f0b47a9c0",
+      "after": "7a6a2f69a179b87e407681a42cbdf3c186cccf0187ea7607f993c74014b2d418"
+    },
+    {
+      "path": "cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.cc",
+      "before": "0a50e820e5b17f35f900eee9ecec6bd0ec134bf3bfe26a16691a7d8047ea8106",
+      "after": "c84dbfbe0bceb15efd5f502700f4531fb44ba46afda7c9115fc771f24a61070d"
+    },
+    {
+      "path": "cef/libcef/renderer/chrome/chrome_content_renderer_client_cef.h",
+      "before": "fb156a9bd7e0aaf379143afa195047283cfaa3cbeb53654bc39f475bae940c9b",
+      "after": "e545acc4fd29106b84ae51e02a55422d5d826d80c6e9eeee06b347c6aeb34c04"
+    },
+    {
+      "path": "cef/libcef/renderer/crack_effects_agent.cc",
+      "before": null,
+      "after": "4b4e2bbaf3f1635075151b142cc3d7db1ff1182db433ff4967b7943b65ec6633"
+    },
+    {
+      "path": "cef/libcef/renderer/render_manager.cc",
+      "before": "19938a2d9b3f94e88ed56c922b83e75ac1fa73891084555b119d5ac37b0addc8",
+      "after": "5f3564221d810cf999e3e7def241d909e1491b5dcc7c68074d12f54f7803e9dc"
+    },
+    {
+      "path": "cef/libcef/renderer/render_manager.h",
+      "before": "cd9ba19b0aa0a04a19114033c3af591db2761dfc50551247338d2428fe30716c",
+      "after": "5d43ec8b31e53e5f739fdbc6e2f245e0a32c9bb284ed6f7e66e4780fb0cbd30c"
+    },
+    {
+      "path": "chrome/common/chrome_isolated_world_ids.h",
+      "before": "6b5384da3ab0cb04ff100b19b8981e8846d51d0d405acf595ccbaf048d1e219a",
+      "after": "d3ce5fdf689e3adbff64983595a58db0cdf5b0306a163ef610e5a94bd178b63c"
+    },
+    {
+      "path": "third_party/blink/renderer/core/css/style_engine.cc",
+      "before": "a5068c349465549cb65e379f00477c0bba3a859030b238f8d11ac56d07ecf49c",
+      "after": "4ef045e433b1c24c7f197906cdd54e0e5655edca31a504df087d686e85a27f31"
+    },
+    {
+      "path": "third_party/blink/renderer/core/frame/local_frame_view.cc",
+      "before": "d5c78b3c468838c60140159903d6be41db5e974360f8a2912d4db6a2da12b49d",
+      "after": "36636d319b9c2e60137d758f2e77aa0d62aa9ceda625bb3e92ed825587951a51"
+    },
+    {
+      "path": "third_party/blink/renderer/core/page/crack_page_effects.h",
+      "before": null,
+      "after": "7d75283f660c6d6201245dd3f7b9c4de30f5fec54b77adc2ad57443bfa4a1667"
+    },
+    {
+      "path": "third_party/blink/renderer/platform/graphics/gradient.cc",
+      "before": "ccd9062d6e27075255ea8c600cbb1a333e892208dedf84c77f8a94d551986eaa",
+      "after": "ae2703eecbaea4ce2c28989249fae5ee82e499aa95432e877271785d6e46a5f9"
+    },
+    {
+      "path": "third_party/blink/renderer/platform/graphics/gradient.h",
+      "before": "9a0696630d1761c907c84cc1b026ad4a6e96b248bb7a731e7048b95642153fc3",
+      "after": "a3d3e2667aa56920bb80a12f47ec4cbba6c2003b79194d4e9954ca52ffeb2f7f"
+    },
+    {
+      "path": "third_party/blink/renderer/platform/graphics/graphics_context.cc",
+      "before": "718aec91319dbc7dfb7b278d734a12a9473ce5b0974b430960d2164e75d71e84",
+      "after": "33bbaa36192367fbe4acce70362e583d7f43d328387a82f9c4c0de1a27ccc524"
+    },
+    {
+      "path": "third_party/blink/renderer/platform/graphics/graphics_context.h",
+      "before": "3bcb83b5a9452d5943800548cb6122ed6c27017fe2cbae18e298831dd5308e3b",
+      "after": "077c2dc75cba759eb96140911e7609ba8fab2c66f0fb76af1ff80a9579a9a2e2"
+    }
+  ]
+}

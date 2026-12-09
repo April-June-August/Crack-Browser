@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "status": "inactive-unbuilt",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "requires_active_patch_key": "0135e763f67056ef5feb330a2f84caf33b991fee42d2a25bb5aabf375bf2a701",
+  "requires_primary_manifest_sha256": "3c7eb4fc85f935b078df16e536ab223a0ac2de3049c59dae73db06dcb05d460e",
+  "requires_primary_patch_sha256": "06d548feace3959d9e42cb04fc29451d892e97b74af29a7892eb4339a0b50fa5",
+  "requires_save_model_manifest_sha256": "c0bf6892e8bdc19816866a81e924c495ea9a3eeb48a9ada4c3466b9b485e6d48",
+  "requires_save_model_patch_sha256": "e16573654e1e92c00a4dc942de4814b43668abe7d1b5cb1acf051c1e02382bd2",
+  "requires_predecessor_manifest_sha256": "7b22964061498e11d25c7ef737e5a1a5d8cd8feefd6ba0ba12e5cf603b9d48c3",
+  "requires_predecessor_patch_sha256": "4c84e9b33862204da5d2231f2055b893ab208d79e9402b1b233da78eedc0d3b4",
+  "patch": "crack-dialog-final-gaps.patch",
+  "patch_sha256": "c52b29ccf875016ed8bc791bd1542683e9506ad747b376b8499ad9898f403e74",
+  "files": [
+    {
+      "path": "chrome/browser/ui/views/frame/browser_view.cc",
+      "base_sha256": "bda97e3b2268ad46b98ca9e6ac0a5ccecfff198490233f1e6e8f0214cebeec5a",
+      "final_sha256": "33679b5db48477e21b06fe503f8921a537d0dcdb7bc22b96b5468381d9846f3b"
+    },
+    {
+      "path": "chrome/browser/ui/views/profiles/profile_picker_view.cc",
+      "base_sha256": "d80330b829632791cea530eeca7d250f30df1cfc918e835a5343ba62ddf926cc",
+      "final_sha256": "4e782843dc7cd224073e06db40c73bc57aa71abc6533c40e4d22de9ac2166c29"
+    }
+  ],
+  "gn_owners": {
+    "chrome/browser/ui/BUILD.gn": [
+      "ui"
+    ],
+    "chrome/browser/ui/views/profiles/BUILD.gn": [
+      "profile_picker_view"
+    ]
+  }
+}

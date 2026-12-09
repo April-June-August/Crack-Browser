@@ -1,0 +1,18 @@
+# Build outputs
+.build/
+build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+
+# Locally built CEF engine and its local pins
+vendor/
+.local/
+
+# Machine-specific environment
+scripts/local-env.private.sh
+
+# Python and Finder
+__pycache__/
+*.py[cod]
+.DS_Store

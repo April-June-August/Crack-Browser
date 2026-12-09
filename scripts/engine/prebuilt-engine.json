@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "release": "engine-156.0.34-1",
+  "url": "https://github.com/April-June-August/Crack-Browser/releases/download/engine-156.0.34-1/",
+  "cef_version": "156.0.34+g69a489b+chromium-156.0.8078.129",
+  "architecture": "macosarm64",
+  "patch_key": "0135e763f67056ef5feb330a2f84caf33b991fee42d2a25bb5aabf375bf2a701",
+  "overlay_inputs_sha256": "44f22402c4ba0995e3b015b66d0ca4987c4eb723eb4be05260ba4bcf579cbfbc",
+  "base": {
+    "asset": "crack-engine-base-156.0.34-g69a489b-chromium-156.0.8078.129-macosarm64.tar.bz2",
+    "sha256": "2d0ef827321d0588ae5e65b696b6661c413128aaae817334c65f362cc2a698eb",
+    "size": 135701153,
+    "manifest_asset": "crack-engine-base-156.0.34-g69a489b-chromium-156.0.8078.129-macosarm64.tar.bz2.cra-engine.json",
+    "manifest_sha256": "1c1f3c06976dd7663131b94f92fa8bdb0c7d7ea4b5fa63f8e1f44564ef1a3ce9",
+    "manifest_size": 173024
+  },
+  "combined": {
+    "asset": "crack-engine-combined-156.0.34-g69a489b-chromium-156.0.8078.129-macosarm64.zip",
+    "sha256": "dbfd6ee7b9814ceea33c7d95c6bd9c095f4be66042817e25fed8a86c37a44215",
+    "size": 148695493,
+    "tree_sha256": "e4a086921a16703653590ba92d815582752f18e70113062c97f6b0511f5e850d",
+    "framework_sha256": "2e7e2e374e3adc9a898e2c875c26b48d4c3a3b0206e5cddd37fdb923783e878b",
+    "uuid": "4C4C449E-5555-3144-A183-1D025507AC43"
+  }
+}

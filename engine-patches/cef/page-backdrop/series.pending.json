@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "page-backdrop.patch",
+  "patch_sha256": "31ecfd782c0223c5a44240f5d21d0438e628820a9d6825706da57cbec6f7a1be",
+  "files": [
+    {
+      "path": "chrome/browser/ui/views/frame/contents_web_view.cc",
+      "before": "6d65d3e1324dc0f75c0ad0980e502d2b3497bb2109770e83808bdac5264e6579",
+      "after": "3628e0cbd563413611a5f7ae8129afb4c6175e2b791d9da5d5744f0b640619c6"
+    }
+  ]
+}

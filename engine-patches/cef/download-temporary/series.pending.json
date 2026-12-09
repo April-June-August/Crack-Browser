@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "download-temporary.patch",
+  "patch_sha256": "4fb0bf3f31242c430ff62dc4cc22ff3354ed098f47bd14887b342ebdd846c4e1",
+  "files": [
+    {
+      "path": "cef/libcef/browser/download_manager_delegate_impl.cc",
+      "before": "72c96e92db96f55621f21dcab1fe4a39a8af6882c40f696efa863f34e868c652",
+      "after": "f55bab2e9d766b218eaf562771ebcc3090cbc23fdeb13205cba67fae9396fcda"
+    }
+  ]
+}

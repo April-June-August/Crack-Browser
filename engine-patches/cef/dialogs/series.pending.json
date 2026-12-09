@@ -1,0 +1,370 @@
+{
+  "schema": 1,
+  "status": "inactive-unbuilt",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "requires_active_patch_key": "0135e763f67056ef5feb330a2f84caf33b991fee42d2a25bb5aabf375bf2a701",
+  "patch": "crack-native-dialogs.patch",
+  "patch_sha256": "06d548feace3959d9e42cb04fc29451d892e97b74af29a7892eb4339a0b50fa5",
+  "files": [
+    {
+      "path": "cef/BUILD.gn",
+      "base_sha256": "4d640d5f82b227a7cc08f99cae053e9018b53c41e78118b3fabae21b728794ba",
+      "final_sha256": "0115e40cbc6dee6f8a252a5c1dcff5a24047d93b6a6c29d4ec85799ed97f7e72"
+    },
+    {
+      "path": "cef/libcef/browser/devtools/devtools_controller.cc",
+      "base_sha256": "8cfc66b7944b44aed31da077e1010f2b6f26459303a796c814eb711a505462b5",
+      "final_sha256": "b522261a046ea4e4cde4da258670754af16052fb46c06cb70e9d282fdc21cd59"
+    },
+    {
+      "path": "chrome/browser/devtools/BUILD.gn",
+      "base_sha256": "a89ff36525038ac327d7dafe4cec60b1129debcd90bc995ba0fa35e70bd7cf45",
+      "final_sha256": "50c69ccb7d928040d5ad4fe2dcc4a85e5edfd46eafe31b7b0d413f48b670470a"
+    },
+    {
+      "path": "chrome/browser/devtools/devtools_ui_bindings.cc",
+      "base_sha256": "7bc316043b15579fb3b0386d1cb3e655c2e26d4b283d3e4dcfbc96b5f9b36b7d",
+      "final_sha256": "0233f4f890066fdf37a4c469499651b82245936292673a830dc5c0b384af85df"
+    },
+    {
+      "path": "chrome/browser/devtools/devtools_ui_bindings.h",
+      "base_sha256": "a70f0f47269e48d074c4e2f9a480e2b65906f29db748b7375f8ce1c67ff1876d",
+      "final_sha256": "c851354e604abe3366284800a6f4bdc74599c282b8c71d7d097fe209b108e672"
+    },
+    {
+      "path": "chrome/browser/ui/BUILD.gn",
+      "base_sha256": "514ca47345496d3bae819520b0d7c39d18a502bb59a1f5d00f2baf9dd4e294a0",
+      "final_sha256": "b36e7fd6e1e0ff72cf725531f1c6e148f7bf091895172e5641064e3d86b3a628"
+    },
+    {
+      "path": "chrome/browser/ui/crack_native_dialog_bridge.cc",
+      "base_sha256": null,
+      "final_sha256": "3cfb5addb041775b47af8fbb5e17efe52df3c9c1ae115c447a578d7f49dfab47"
+    },
+    {
+      "path": "chrome/browser/ui/crack_native_dialog_bridge.h",
+      "base_sha256": null,
+      "final_sha256": "734603fd63431ab6e6e3d941f5722298a6c88643b4dbce13debeb6db4cfd349b"
+    },
+    {
+      "path": "chrome/browser/ui/extensions/BUILD.gn",
+      "base_sha256": "f59d571cc9e250e825917d152615b8ad961c8006ad2361beadb313a99fb0377d",
+      "final_sha256": "40a15048aeb8c7a6346883afc868ef4627230dbf683962c2517fc359c1f74081"
+    },
+    {
+      "path": "chrome/browser/ui/extensions/extension_install_blocked_dialog.cc",
+      "base_sha256": "201a7bdd3e98f07f19ddf4ce4993e21ba2a948050844623f45a25c5d5d467d6b",
+      "final_sha256": "fa26a9832aa6172a2e642c2e3e44feba092d8216d17f436aa6390bc93d2a6ff2"
+    },
+    {
+      "path": "chrome/browser/ui/extensions/extension_install_friction_dialog.cc",
+      "base_sha256": "66e7c0bed4e358a1a44af19b7083c225f2d482b610ae961b7619f01a588f139c",
+      "final_sha256": "317005f4807410838d62335313b802ee31d7f99bf59e42216c5c042c53869eaa"
+    },
+    {
+      "path": "chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
+      "base_sha256": "494cc7254d946ff0ce095ac9cae0860ad8278ed8f503e287fc11885201ed6cde",
+      "final_sha256": "b8e65ee8270d031e9d85f43c4fbdaf4255ec93b24c22401e66f4871be6f17218"
+    },
+    {
+      "path": "chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc",
+      "base_sha256": "2e7ac67f38c708490ecfac8206cfd0deafacff183a76b817fa730c111e295a9e",
+      "final_sha256": "65f7eb89372b0c5a4fb2e652a403f21b818502e6c5ba481a0f358f72963de2de"
+    },
+    {
+      "path": "chrome/browser/ui/extensions/settings_overridden_dialog.cc",
+      "base_sha256": "d1abcdb9e070c9366b0e2fb27867b793325d31e22ed09e8b77eca4cff477c704",
+      "final_sha256": "aae68c5e2ea043acef4818def1783cd292f82f2b8e8e0ec5b3d97b34f2d84716"
+    },
+    {
+      "path": "chrome/browser/ui/sad_tab_controller.cc",
+      "base_sha256": "f27895f484d5d13cd84d624622d2813c3e0d122893fe0863515a367d80ec950d",
+      "final_sha256": "a46f1831039bdcd0b89016e8c6aa0b59f09401bc0871be0bdbf068cc07ab5c2c"
+    },
+    {
+      "path": "chrome/browser/ui/sharing_hub/BUILD.gn",
+      "base_sha256": "730148e6f9581a6368cf96f8999bb4c2ebe1b1c1c775efd445654f419345fab4",
+      "final_sha256": "acd3fd56501929cd47eaca971370edea45ef620f08f0f8144cad569dd994ddaf"
+    },
+    {
+      "path": "chrome/browser/ui/sharing_hub/sharing_hub_bubble_controller_desktop_impl.cc",
+      "base_sha256": "fd55dce1529951d0761a302ef9a1dfaf0e6816b734566dba19332fa906efe26d",
+      "final_sha256": "e674bfc84b75f4f225f25492e4a3f6198eda6553cfe7934acc87b681cf64c0cb"
+    },
+    {
+      "path": "chrome/browser/ui/views/BUILD.gn",
+      "base_sha256": "c6f56f8a28bb2d9ee3cf00f87633f7fcbbca47312c29e87446841b03019de1b8",
+      "final_sha256": "0ffedc5b5fa62881328f5228826bb5f16d405ad3f72ced62d5fde10293c1b58d"
+    },
+    {
+      "path": "chrome/browser/ui/views/apps/app_info_dialog/BUILD.gn",
+      "base_sha256": "f40267fe34c61e01560c9df2741eeb2f62c048b74aaf0cb52d9a28e7a18d6244",
+      "final_sha256": "7a44b7220e18c5ceea86962163ebe3a8c117b94e1d7caf2c0214e87905363c7a"
+    },
+    {
+      "path": "chrome/browser/ui/views/apps/app_info_dialog/app_info_dialog_container.cc",
+      "base_sha256": "e8512e5a0ff7b2c4117c60ef2c5ebdbc5926f9ccf27b9484574ad3e6ebe4604e",
+      "final_sha256": "470810f000fbe4f850d88f7883a5cd96ddedfab37c3e168bffe90d69a38e76d8"
+    },
+    {
+      "path": "chrome/browser/ui/views/autofill/BUILD.gn",
+      "base_sha256": "57a171aea72d236cf16c6d6f1abfdc092e9a343aaa740e0b5cfce5e55a49c07f",
+      "final_sha256": "bcc47220b159c31a051b93e27bf1a38483109132aae2a518f8c54dcc3e628056"
+    },
+    {
+      "path": "chrome/browser/ui/views/autofill/autofill_field_promo_view_impl.cc",
+      "base_sha256": "88f708f848485764c3e106c5e4f979573866d93cee173132ea6874407d654f09",
+      "final_sha256": "bf083edfbac0644a2f869729f938de934901582a56d95a87aa5a6f51b8c86277"
+    },
+    {
+      "path": "chrome/browser/ui/views/autofill/payments/BUILD.gn",
+      "base_sha256": "04c3ab027a1b3760901d8bea96fcbdcdc4be35fc815f97f85fdd3d3e3a2dc1d6",
+      "final_sha256": "b4bb6b02ef0e30eff3084343186a50e2713a664a765c71bfea058d8a319bac8b"
+    },
+    {
+      "path": "chrome/browser/ui/views/autofill/payments/autofill_error_dialog_view_native_views.cc",
+      "base_sha256": "b1732489cc8e05c8ebf9e56fb3ea2bdcba941ab33cee20f1197939e47ca910ca",
+      "final_sha256": "0bcdef14193a37eb622fc9535b7098a2d5f4db57d11b6c9e5d4b56cab9f1c88a"
+    },
+    {
+      "path": "chrome/browser/ui/views/autofill/payments/card_unmask_prompt_views.cc",
+      "base_sha256": "eb053e94691f647d0d3e44cd0d10e6e8e787fe978744e7d3fbc1753a9cc9fc48",
+      "final_sha256": "26e50bc646e7e6505cc0221fb61ca9b71829a906478460625fabfb226a2e80a6"
+    },
+    {
+      "path": "chrome/browser/ui/views/bookmarks/BUILD.gn",
+      "base_sha256": "4c5f5caa992cfac0e0c398457f0a3f64ded40f63135c929ef78926c6ba894646",
+      "final_sha256": "95cee00623a96c036aeddb1da971b997029c0f7bee0e79061fa1d9c8abdcc8e2"
+    },
+    {
+      "path": "chrome/browser/ui/views/bookmarks/bookmark_account_storage_move_dialog.cc",
+      "base_sha256": "5e63bb3539e0814c8330ef2029be1a7d02d90bfc8aad669a09ced1107a731756",
+      "final_sha256": "b182e11465d816fc6d17db1098912f4be1c32b35759a42bd1fdfd59b8a32fb1d"
+    },
+    {
+      "path": "chrome/browser/ui/views/browser_dialogs_views.cc",
+      "base_sha256": "b71559b88f76bac473df58cb551ca35dca3c32d796cf869120ccde04355e9368",
+      "final_sha256": "67a6f1bb75df97165873b18cd8ed58ad1b3819cff84c1f9a5f9da6d97945b72b"
+    },
+    {
+      "path": "chrome/browser/ui/views/chrome_web_dialog_view.cc",
+      "base_sha256": "647c2f16ac6fcc9f3b0b913baff7ef7a67fa27f8cc3b9b4d0d3c40f8b775e8ef",
+      "final_sha256": "5152c14f6bbe2689f70640e603b365718346cad42ce487af19217d828d092a25"
+    },
+    {
+      "path": "chrome/browser/ui/views/compose/BUILD.gn",
+      "base_sha256": "40b587cf8d50b92fc247fc4d1e525896706a0696ed9c715765f40caaf4134f7d",
+      "final_sha256": "66cec550fd44c9d22e38ce0e77d31d191b8cb436989a551fc163d3c24ac5ffcb"
+    },
+    {
+      "path": "chrome/browser/ui/views/compose/chrome_compose_dialog_controller.cc",
+      "base_sha256": "9ab695de428863a025a0a2e818644e31272e7cbd4cd7fcff08855a1aef14e049",
+      "final_sha256": "ed5b56b223ce00c7ab087f0e26f4dd4e5ef28272ee4f86374bfa84226dbf33fd"
+    },
+    {
+      "path": "chrome/browser/ui/views/confirm_bubble_views.cc",
+      "base_sha256": "f87da73d3901f381e98f0923504d1e74a665b3785f7284fd769821c24e33ed2c",
+      "final_sha256": "3bfb024cc43a0c5872c1d94f021c63813a4e76daca7046e33464063130aaf7f5"
+    },
+    {
+      "path": "chrome/browser/ui/views/extensions/BUILD.gn",
+      "base_sha256": "b1dc05df95c5e3057d99df9d7fdb3bfaff7811bc9bbc72a7fb6f377e479c8ff3",
+      "final_sha256": "de65d6e394e792d44a81242a1b28ead1f9e241845118d94d5587a0f59b8938d6"
+    },
+    {
+      "path": "chrome/browser/ui/views/extensions/extension_install_dialog_view.cc",
+      "base_sha256": "0f1c5e0a4067bc96ca3be700f2ad88d33cd2708e04f7e0ebe41d1450eedf5e51",
+      "final_sha256": "2a8faecc09108108415d76f1234ada5f809df68091c5a4830dd536688d6ccf84"
+    },
+    {
+      "path": "chrome/browser/ui/views/frame/browser_view.cc",
+      "base_sha256": "ad4d4bade1172cf2efd25af2b31ee1f049479885eae322fe1df7e7938f94e877",
+      "final_sha256": "bda97e3b2268ad46b98ca9e6ac0a5ccecfff198490233f1e6e8f0214cebeec5a"
+    },
+    {
+      "path": "chrome/browser/ui/views/global_error_bubble_view.cc",
+      "base_sha256": "67ff5dacbce862f846c2b0742067aae124e1a1a017ad5d7bb9d189df61be05bc",
+      "final_sha256": "227a41f055476a80e9e3e8c303243bcca21861c8ad49a5c5c9624424883e161e"
+    },
+    {
+      "path": "chrome/browser/ui/views/media_router/BUILD.gn",
+      "base_sha256": "44741e480151b6f3394f24625ce893eed75cd8ada823548223fa637ef9b4e3a6",
+      "final_sha256": "3c7626965091ba2e387203eaf777ac01edefc89fb27b593bb9c1408527866e20"
+    },
+    {
+      "path": "chrome/browser/ui/views/media_router/presentation_receiver_window_factory.cc",
+      "base_sha256": "9b946fc40572270af474cae4c7f7cbb73167b66e5ddad50c99fac270fb62f23f",
+      "final_sha256": "b3ca267ba190f78d3f86ee0abf25bd772108e01bd118a42e4ea83aa2ea5ffddb"
+    },
+    {
+      "path": "chrome/browser/ui/views/message_box_dialog.cc",
+      "base_sha256": "c0b177f9232491ebace01933b4939551dd626af739c9a494f2fee615dfdaad87",
+      "final_sha256": "aecefbc6ed2e12351992524b56bfb92bfabd430c42de9ae2081bdb18d90b05a3"
+    },
+    {
+      "path": "chrome/browser/ui/views/page_info/BUILD.gn",
+      "base_sha256": "ef268f2f4be6e25338605c5631391331962c157b1a4aad569cc4a928c09bcbdd",
+      "final_sha256": "9e286fa085c35858e3e590404fcf3a6fff68593ed7ca46601ae13ccc4ceea585"
+    },
+    {
+      "path": "chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc",
+      "base_sha256": "1c140219d39e5cac94e086be5386fa5159849cec24a175743f8f1e0643e05fe2",
+      "final_sha256": "23710429223bffad5f87fab216ee30a6148c12f2d64de147d5e14a4c661ab934"
+    },
+    {
+      "path": "chrome/browser/ui/views/passwords/BUILD.gn",
+      "base_sha256": "b801e782a9d82abfa16d4d7a26762a3641fe4c566a06dd0fdf29685fc0584795",
+      "final_sha256": "8b0a8292f480adae68af11f69e625f7428319c2763231851cf185c67057a9d15"
+    },
+    {
+      "path": "chrome/browser/ui/views/passwords/account_chooser_dialog_view.cc",
+      "base_sha256": "f5b9038b755e24e09db2d9148a729c7bab53b895607f01b0be168b735120b633",
+      "final_sha256": "a57d798862ae8226fdc9adc72d4bc10b6c9b7dca38766523f85a86857252f431"
+    },
+    {
+      "path": "chrome/browser/ui/views/passwords/auto_signin_first_run_dialog_view.cc",
+      "base_sha256": "bc7cf2d487edb808f9265c6458f231a86b08e70b33aaf7ca179e47c4c7f69457",
+      "final_sha256": "5aade38b1ba57e35146b725d8f1e4300961881ed5daa2f5b7bea90c6b84011a4"
+    },
+    {
+      "path": "chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc",
+      "base_sha256": "c4f5f2bae0978ad158b98c8aca24841ef5e92bf6d42371b9409a50a45173a663",
+      "final_sha256": "d38313926b48db87076432b309ea006980257bfae5615f70fb9462b22bf38ae9"
+    },
+    {
+      "path": "chrome/browser/ui/views/passwords/password_cross_domain_confirmation_popup_view_views.cc",
+      "base_sha256": "c73a879044e1dcd6fc0e2bc5c3112dc8fb3e8337c23250a9d41c77e11d768c6e",
+      "final_sha256": "1fbc71e65350124ebc2a560a842566bcb657b038c782305907b9461fa90d991c"
+    },
+    {
+      "path": "chrome/browser/ui/views/policy/BUILD.gn",
+      "base_sha256": "5bfa8254de84ae8195f96d0037c013fa5d9725aa21dbf7efe58f2f845c6ae1b5",
+      "final_sha256": "5d6309287381e41304f4a9cfe177e78562a5790743c7209caaa1888baa1d82cb"
+    },
+    {
+      "path": "chrome/browser/ui/views/policy/idle_dialog_view.cc",
+      "base_sha256": "2e617352f7b9584be359d695b4d131624f2ea7603c48f60943fe86bf1ed3ed13",
+      "final_sha256": "76aa5b833da901103e6300fb3106f473159675ab5649aae5429b5b36584a0c1e"
+    },
+    {
+      "path": "chrome/browser/ui/views/profiles/BUILD.gn",
+      "base_sha256": "bb0c132d42a17d64b9bfb9d66fd7a183187df04e257c15270433793db02b86b8",
+      "final_sha256": "e5534a751a5515580ea536964276227fba3d2ffca6aa2b4014a5931b9ea74c41"
+    },
+    {
+      "path": "chrome/browser/ui/views/profiles/profile_picker_view.cc",
+      "base_sha256": "e3b08478057abdd3a95a14c08133aaa8ec1e41b26dd50c3be60b7db2f9db578a",
+      "final_sha256": "d80330b829632791cea530eeca7d250f30df1cfc918e835a5343ba62ddf926cc"
+    },
+    {
+      "path": "chrome/browser/ui/views/profiles/signin_view_controller_delegate_views.cc",
+      "base_sha256": "7ae2adfa9e6a91a978a1955b91e0f30618c44178be73f177d37108b8c4e1c157",
+      "final_sha256": "77012de318ac2fdffc3ec9d451e9d992fc4b7606dad78e970fd2d61b87faf06b"
+    },
+    {
+      "path": "chrome/browser/ui/views/safe_browsing/BUILD.gn",
+      "base_sha256": "0af9f8f962eaca628e6272b31bbf850ce266417f0892ce1cc5682ed11b89f1b2",
+      "final_sha256": "68f44aac93109848b573db0d6a75b604f36971b26d6fb640e91d1d4b5ee66dd0"
+    },
+    {
+      "path": "chrome/browser/ui/views/safe_browsing/tailored_security_unconsented_modal.cc",
+      "base_sha256": "1997a15abbd3b2cacd289e806ce4da6c12290648ed4f886914cad318f8ee7888",
+      "final_sha256": "508cdff18028bf8d358bcdd5a3e3c36c817d2f4a23f04c6c61d6ae44da17d19d"
+    },
+    {
+      "path": "chrome/browser/ui/views/web_apps/BUILD.gn",
+      "base_sha256": "de6e2d3fcb11a89eef9316fed6156d4c92a0c62fad58016bcbf5b02863eeea33",
+      "final_sha256": "87128816e2541c4a523306c0d7c4f4cbc4142128655f15789442050e801215e7"
+    },
+    {
+      "path": "chrome/browser/ui/views/web_apps/file_handler_launch_dialog_view.cc",
+      "base_sha256": "e610290153e5ee8e177b5f231916c8e6883b7c878098d43312b0967c419d63e5",
+      "final_sha256": "810833545b86a99a407f960ef877e3d37640cdc7dda1a67a98c4a26d7c150f48"
+    },
+    {
+      "path": "chrome/browser/ui/views/web_apps/protocol_handler_launch_dialog_view.cc",
+      "base_sha256": "d0aa748518773fe7fbb600d7e3ad33f1a616d6ab28ed666bc1b4e85379634200",
+      "final_sha256": "83d3fa82bbbda948bbe60ec5c730aa45d01bd40858c126f4a6cee9d5ad448730"
+    },
+    {
+      "path": "chrome/browser/ui/window_name_prompt/BUILD.gn",
+      "base_sha256": "038c6c2ce9c3532dbf32f2d76ca2cfd2ad6b25276807c8be6aabb75581ca949c",
+      "final_sha256": "d25bac214642db0ddd830237e1b5c58b37f663492bc3ddac8816e8a17d987740"
+    },
+    {
+      "path": "chrome/browser/ui/window_name_prompt/window_name_prompt.cc",
+      "base_sha256": "5f2cb565a866cf5dd843af3ad8d68bf755a107c54d231a3acbfd326c86432f52",
+      "final_sha256": "04d71371c57e0155f4ddd9be49dc6b5122b212b0de4e2d74549494d55fa62517"
+    }
+  ],
+  "gn_owners": {
+    "cef/BUILD.gn": [
+      "libcef_static"
+    ],
+    "chrome/browser/ui/BUILD.gn": [
+      "sad_tab_impl",
+      "ui"
+    ],
+    "chrome/browser/ui/extensions/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/sharing_hub/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/window_name_prompt/BUILD.gn": [
+      "window_name_prompt"
+    ],
+    "chrome/browser/ui/views/BUILD.gn": [
+      "browser_dialogs_views",
+      "chrome_web_dialog_view_impl",
+      "confirm_bubble",
+      "global_error_bubble_view",
+      "message_box_dialog"
+    ],
+    "chrome/browser/ui/views/passwords/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/views/compose/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/views/safe_browsing/BUILD.gn": [
+      "safe_browsing"
+    ],
+    "chrome/browser/ui/views/autofill/BUILD.gn": [
+      "autofill_field_promo_view_impl_impl"
+    ],
+    "chrome/browser/ui/views/autofill/payments/BUILD.gn": [
+      "autofill_error_dialog_view_native_views",
+      "card_unmask_prompt_views"
+    ],
+    "chrome/browser/ui/views/extensions/BUILD.gn": [
+      "extension_install_dialog_view_impl"
+    ],
+    "chrome/browser/ui/views/page_info/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/views/web_apps/BUILD.gn": [
+      "launch_dialogs"
+    ],
+    "chrome/browser/ui/views/bookmarks/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/views/profiles/BUILD.gn": [
+      "profile_picker_view",
+      "signin_view_controller_delegate_views_impl"
+    ],
+    "chrome/browser/ui/views/media_router/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/views/apps/app_info_dialog/BUILD.gn": [
+      "impl"
+    ],
+    "chrome/browser/ui/views/policy/BUILD.gn": [
+      "idle_dialog"
+    ],
+    "chrome/browser/devtools/BUILD.gn": [
+      "devtools"
+    ]
+  }
+}

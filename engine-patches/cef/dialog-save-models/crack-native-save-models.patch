@@ -1,0 +1,699 @@
+diff --git a/cef/libcef/browser/devtools/devtools_controller.cc b/cef/libcef/browser/devtools/devtools_controller.cc
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -409,6 +409,9 @@
+       kinds.Append("extension-uninstall");
+       kinds.Append("extension-permissions");
+       kinds.Append("devtools-confirmation");
++      kinds.Append("password-save");
++      kinds.Append("credit-card-save");
++      kinds.Append("address-save");
+       result.Set("kinds", std::move(kinds));
+     } else {
+       auto* bridge = enabled
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -5816,6 +5816,8 @@
+   sources = [
+     "crack_native_dialog_bridge.cc",
+     "crack_native_dialog_bridge.h",
++    "crack_native_dialog_owner.cc",
++    "crack_native_dialog_owner.h",
+   ]
+   public_deps = [
+     "//base",
+diff --git a/chrome/browser/ui/autofill/BUILD.gn b/chrome/browser/ui/autofill/BUILD.gn
+--- a/chrome/browser/ui/autofill/BUILD.gn
++++ b/chrome/browser/ui/autofill/BUILD.gn
+@@ -168,6 +168,9 @@
+ }
+ 
+ source_set("impl") {
++  # Native save requests use browser-process transport, without a Views owner.
++  # The bridge target has no dependency on these model implementation targets.
++  # Keep this direct: GN include checking does not accept a transitive edge.
+   sources = [
+     "autofill_bubble_controller_base.cc",
+     "autofill_bubble_handler.cc",
+@@ -188,6 +191,7 @@
+   public_deps = [ "//chrome/browser:browser_public_dependencies" ]
+ 
+   deps = [
++    "//chrome/browser/ui:crack_native_dialog_bridge",
+     ":autofill",
+     ":autofill_ai_ui_utils_impl",
+     "//chrome/browser:browser_process",
+diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
++
++#include "chrome/browser/ui/crack_native_dialog_owner.h"
+ 
+ #include <utility>
+ 
+@@ -292,6 +294,8 @@
+ }
+ 
+ ChromeAutofillClient::~ChromeAutofillClient() {
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  native_save_dialog_owner_.reset();
+   // NOTE: It is too late to clean up the autofill popup; that cleanup process
+   // requires that the WebContents instance still be valid and it is not at
+   // this point (in particular, the WebContentsImpl destructor has already
+@@ -857,6 +861,45 @@
+           : SaveUpdateAddressProfilePromptMode::kSaveNewProfile,
+       std::move(callback));
+ #else
++  // F05: only the ordinary local new-address save is established. Account
++  // migration, updates, merges and editing keep their own Chromium contract.
++  if (crack::NativeDialogsEnabled() && !original_profile &&
++      save_address_bubble_type == SaveAddressBubbleType::kSave &&
++      !profile.IsAccountProfile()) {
++    if (!native_save_dialog_owner_) {
++      native_save_dialog_owner_ =
++          std::make_unique<crack::NativeDialogOwner>(web_contents());
++    }
++    if (native_save_dialog_owner_->HasPending()) {
++      std::move(callback).Run(AddressPromptUserDecision::kAutoDeclined,
++                              std::nullopt);
++      return;
++    }
++    base::DictValue fields;
++    fields.Set("kind", "address-save");
++    fields.Set("title", "Save Address?");
++    fields.Set("primaryLabel", "Save");
++    fields.Set("cancelLabel", "No Thanks");
++    native_save_dialog_owner_->Show(
++        std::move(fields), {"confirm", "cancel", "dismiss"},
++        base::BindOnce(
++            [](AutofillProfile submitted_profile,
++               AddressProfileSavePromptCallback callback,
++               crack::NativeDialogResponse response) {
++              // A retained copy of the submitted model, never a later import.
++              if (response == crack::NativeDialogResponse::kConfirm) {
++                std::move(callback).Run(AddressPromptUserDecision::kAccepted,
++                                        submitted_profile);
++              } else {
++                std::move(callback).Run(
++                    response == crack::NativeDialogResponse::kCancel
++                        ? AddressPromptUserDecision::kDeclined
++                        : AddressPromptUserDecision::kIgnored,
++                    std::nullopt);
++              }
++            }, profile, std::move(callback)));
++    return;
++  }
+   AddressBubblesController::SetUpAndShowSaveOrUpdateAddressBubble(
+       web_contents(), profile, original_profile, save_address_bubble_type,
+       !GetPersonalDataManager().address_data_manager().GetProfiles().empty(),
+diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.h b/chrome/browser/ui/autofill/chrome_autofill_client.h
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.h
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.h
+@@ -68,6 +68,8 @@
+ namespace tabs {
+ class TabInterface;
+ }
++
++namespace crack { class NativeDialogOwner; }
+ 
+ namespace autofill {
+ 
+@@ -397,6 +399,9 @@
+   explicit ChromeAutofillClient(content::WebContents* web_contents);
+ 
+  private:
++  // Cancels the real backend callback before this client loses its owner.
++  std::unique_ptr<crack::NativeDialogOwner> native_save_dialog_owner_;
++
+   Profile* GetProfile() const;
+   tabs::TabInterface* GetTabInterface();
+ 
+diff --git a/chrome/browser/ui/autofill/payments/BUILD.gn b/chrome/browser/ui/autofill/payments/BUILD.gn
+--- a/chrome/browser/ui/autofill/payments/BUILD.gn
++++ b/chrome/browser/ui/autofill/payments/BUILD.gn
+@@ -99,6 +99,9 @@
+ }
+ 
+ source_set("impl") {
++  # Native save requests use browser-process transport, without a Views owner.
++  # The bridge target has no dependency on these model implementation targets.
++  # Keep this direct: GN include checking does not accept a transitive edge.
+   sources = [
+     "autofill_dialog_models.cc",
+     "chrome_payments_autofill_client.cc",
+@@ -111,6 +114,7 @@
+   public_deps = [ "//chrome/browser:browser_public_dependencies" ]
+ 
+   deps = [
++    "//chrome/browser/ui:crack_native_dialog_bridge",
+     ":payments",
+     "//chrome/app:generated_resources",
+     "//chrome/app:generated_resources_grit",
+diff --git a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h"
++
++#include "chrome/browser/ui/crack_native_dialog_owner.h"
+ 
+ #include <memory>
+ #include <optional>
+@@ -159,7 +161,9 @@
+ #endif
+ }
+ 
+-ChromePaymentsAutofillClient::~ChromePaymentsAutofillClient() = default;
++ChromePaymentsAutofillClient::~ChromePaymentsAutofillClient() {
++  native_save_dialog_owner_.reset();
++}
+ 
+ void ChromePaymentsAutofillClient::LoadRiskData(
+     base::OnceCallback<void(const std::string&)> callback) {
+@@ -322,6 +326,41 @@
+     bridge->RequestShowContent(ui_info, std::move(save_card_delegate));
+   }
+ #else   // !BUILDFLAG(IS_ANDROID)
++  // F05: preserve all unverified upload, CVC, scan/fill and correction flows.
++  // The real callback already binds the submitted card in the save manager;
++  // no empty or fabricated card/name/expiry data is returned by this adapter.
++  if (crack::NativeDialogsEnabled() && options.show_prompt &&
++      options.card_save_type == CardSaveType::kCardSaveOnly &&
++      options.source_feature == SourceFeature::kOfferSaveAfterFormSubmit &&
++      !options.should_request_name_from_user &&
++      !options.should_request_expiration_date_from_user) {
++    if (!native_save_dialog_owner_) {
++      native_save_dialog_owner_ =
++          std::make_unique<crack::NativeDialogOwner>(web_contents());
++    }
++    if (native_save_dialog_owner_->HasPending()) {
++      std::move(callback).Run(SaveCardOfferUserDecision::kIgnored);
++      return;
++    }
++    base::DictValue fields;
++    fields.Set("kind", "credit-card-save");
++    fields.Set("title", "Save this card?");
++    fields.Set("primaryLabel", "Save");
++    fields.Set("cancelLabel", "Not Now");
++    native_save_dialog_owner_->Show(
++        std::move(fields), {"confirm", "cancel", "dismiss"},
++        base::BindOnce(
++            [](LocalSaveCardPromptCallback callback,
++               crack::NativeDialogResponse response) {
++              std::move(callback).Run(
++                  response == crack::NativeDialogResponse::kConfirm
++                      ? SaveCardOfferUserDecision::kAccepted
++                      : response == crack::NativeDialogResponse::kCancel
++                            ? SaveCardOfferUserDecision::kDeclined
++                            : SaveCardOfferUserDecision::kIgnored);
++            }, std::move(callback)));
++    return;
++  }
+   SaveCardBubbleControllerImpl::CreateForWebContents(web_contents());
+   SaveCardBubbleControllerImpl::FromWebContents(web_contents())
+       ->OfferLocalSave(card, options, std::move(callback));
+diff --git a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h
+@@ -34,6 +34,8 @@
+ namespace webauthn {
+ class InternalAuthenticator;
+ }
++
++namespace crack { class NativeDialogOwner; }
+ 
+ namespace autofill {
+ 
+@@ -312,6 +314,9 @@
+ #endif
+ 
+  private:
++  // Cancels the real backend callback before this client loses its owner.
++  std::unique_ptr<crack::NativeDialogOwner> native_save_dialog_owner_;
++
+   std::u16string GetAccountHolderName() const;
+ 
+   const raw_ref<ContentAutofillClient> client_;
+diff --git a/chrome/browser/ui/crack_native_dialog_bridge.cc b/chrome/browser/ui/crack_native_dialog_bridge.cc
+--- a/chrome/browser/ui/crack_native_dialog_bridge.cc
++++ b/chrome/browser/ui/crack_native_dialog_bridge.cc
+@@ -139,7 +139,12 @@
+   if (*response == "confirm") result = NativeDialogResponse::kConfirm;
+   else if (*response == "cancel") result = NativeDialogResponse::kCancel;
+   else if (*response == "never") result = NativeDialogResponse::kNever;
+-  else return false;
++  else if (*response == "dismiss") {
++    const auto* kind = it->second.fields.FindString("kind");
++    if (!kind || (*kind != "password-save" && *kind != "credit-card-save" &&
++                  *kind != "address-save")) return false;
++    result = NativeDialogResponse::kDismissed;
++  } else return false;
+   auto completion = std::move(it->second.completion);
+   pending_.erase(it);
+   std::move(completion).Run(result);
+@@ -156,7 +161,7 @@
+   auto completion = std::move(it->second.completion);
+   pending_.erase(it);
+   auto weak = weak_factory_.GetWeakPtr();
+-  std::move(completion).Run(NativeDialogResponse::kCancel);
++  std::move(completion).Run(NativeDialogResponse::kDismissed);
+   if (!weak || !listener_) return;
+   base::DictValue event;
+   event.Set("version", 1);
+@@ -175,7 +180,7 @@
+   auto listener = listener_;
+   const auto source = source_id_;
+   for (auto& [id, request] : pending) {
+-    std::move(request.completion).Run(NativeDialogResponse::kCancel);
++    std::move(request.completion).Run(NativeDialogResponse::kDismissed);
+     if (!listener) continue;
+     base::DictValue event;
+     event.Set("version", 1);
+diff --git a/chrome/browser/ui/crack_native_dialog_bridge.h b/chrome/browser/ui/crack_native_dialog_bridge.h
+--- a/chrome/browser/ui/crack_native_dialog_bridge.h
++++ b/chrome/browser/ui/crack_native_dialog_bridge.h
+@@ -19,7 +19,10 @@
+ namespace crack {
+ 
+ // Wire values are deliberately independent of Chromium's result enums.
+-enum class NativeDialogResponse { kConfirm, kCancel, kNever };
++// kDismissed denotes owner/source/transport teardown, distinct from an explicit
++// Cancel action. Only save-model requests may advertise the typed "dismiss"
++// response; extensions keep their Bool-shaped contract.
++enum class NativeDialogResponse { kConfirm, kCancel, kNever, kDismissed };
+ 
+ bool NativeDialogsEnabled();
+ void SetNativeDialogIcon(base::DictValue& fields, const SkBitmap& icon);
+diff --git a/chrome/browser/ui/crack_native_dialog_owner.cc b/chrome/browser/ui/crack_native_dialog_owner.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/crack_native_dialog_owner.cc
+@@ -0,0 +1,73 @@
++// Crack transport ownership; not a reproduction of Arc's queue.
++#include "chrome/browser/ui/crack_native_dialog_owner.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/unguessable_token.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/web_contents.h"
++
++namespace crack {
++
++NativeDialogOwner::NativeDialogOwner(content::WebContents* contents)
++    : content::WebContentsObserver(contents) {}
++
++NativeDialogOwner::~NativeDialogOwner() {
++  // No broker callback may re-enter a partially destroyed owner. Backend
++  // callbacks are moved out and consumed by CancelAll independently.
++  source_destroyed_ = true;
++  weak_factory_.InvalidateWeakPtrs();
++  CancelAll("request-destroyed");
++}
++
++void NativeDialogOwner::Show(
++    base::DictValue fields,
++    std::vector<std::string> allowed_responses,
++    NativeDialogBridge::Completion completion) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto* bridge = source_destroyed_ ? nullptr
++                                  : NativeDialogBridge::GetOrCreate(web_contents());
++  if (!bridge) {
++    std::move(completion).Run(NativeDialogResponse::kDismissed);
++    return;
++  }
++  const std::string local_id = base::UnguessableToken::Create().ToString();
++  // Install the callback before the broker is called. Its posted Publish task
++  // gives this owner time to retain the returned source-bound request token.
++  auto [it, inserted] = pending_.emplace(
++      local_id, Pending{bridge->GetWeakPtr(), {}, std::move(completion)});
++  it->second.request_id = bridge->Show(
++      std::move(fields), std::move(allowed_responses),
++      base::BindOnce(&NativeDialogOwner::Complete, weak_factory_.GetWeakPtr(),
++                     local_id));
++}
++
++void NativeDialogOwner::Complete(const std::string& local_id,
++                                 NativeDialogResponse response) {
++  auto it = pending_.find(local_id);
++  if (it == pending_.end()) return;
++  auto completion = std::move(it->second.completion);
++  pending_.erase(it);
++  // User code may destroy this owner, navigate, or submit a replacement form.
++  std::move(completion).Run(response);
++}
++
++void NativeDialogOwner::CancelAll(const std::string& reason) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto pending = std::move(pending_);
++  pending_.clear();
++  // Remove all old ownership before calling any model. Re-entrant submissions
++  // create independent requests that this cancellation snapshot cannot consume.
++  for (auto& [id, request] : pending) {
++    if (request.bridge) request.bridge->Cancel(request.request_id, reason);
++    std::move(request.completion).Run(NativeDialogResponse::kDismissed);
++  }
++}
++
++void NativeDialogOwner::WebContentsDestroyed() {
++  source_destroyed_ = true;
++  CancelAll("source-destroyed");
++}
++
++}  // namespace crack
+diff --git a/chrome/browser/ui/crack_native_dialog_owner.h b/chrome/browser/ui/crack_native_dialog_owner.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/crack_native_dialog_owner.h
+@@ -0,0 +1,45 @@
++// Crack transport ownership; not a reproduction of Arc's queue.
++#ifndef CHROME_BROWSER_UI_CRACK_NATIVE_DIALOG_OWNER_H_
++#define CHROME_BROWSER_UI_CRACK_NATIVE_DIALOG_OWNER_H_
++
++#include <map>
++#include <string>
++#include <vector>
++
++#include "base/memory/weak_ptr.h"
++#include "chrome/browser/ui/crack_native_dialog_bridge.h"
++#include "content/public/browser/web_contents_observer.h"
++
++namespace crack {
++
++// Owned by the actual password/autofill client. Each request retains its real
++// backend callback and submitted model until a response or explicit teardown.
++// The originating WebContents is observed independently of user-data ordering.
++class NativeDialogOwner final : public content::WebContentsObserver {
++ public:
++  explicit NativeDialogOwner(content::WebContents* contents);
++  ~NativeDialogOwner() override;
++  NativeDialogOwner(const NativeDialogOwner&) = delete;
++  NativeDialogOwner& operator=(const NativeDialogOwner&) = delete;
++
++  void Show(base::DictValue fields,
++            std::vector<std::string> allowed_responses,
++            NativeDialogBridge::Completion completion);
++  bool HasPending() const { return !pending_.empty(); }
++  void CancelAll(const std::string& reason);
++
++ private:
++  void Complete(const std::string& local_id, NativeDialogResponse response);
++  void WebContentsDestroyed() override;
++  struct Pending {
++    base::WeakPtr<NativeDialogBridge> bridge;
++    std::string request_id;
++    NativeDialogBridge::Completion completion;
++  };
++  bool source_destroyed_ = false;
++  std::map<std::string, Pending> pending_;
++  base::WeakPtrFactory<NativeDialogOwner> weak_factory_{this};
++};
++
++}  // namespace crack
++#endif  // CHROME_BROWSER_UI_CRACK_NATIVE_DIALOG_OWNER_H_
+diff --git a/chrome/browser/ui/passwords/BUILD.gn b/chrome/browser/ui/passwords/BUILD.gn
+--- a/chrome/browser/ui/passwords/BUILD.gn
++++ b/chrome/browser/ui/passwords/BUILD.gn
+@@ -63,6 +63,9 @@
+ }
+ 
+ source_set("impl") {
++  # Native save requests use browser-process transport, without a Views owner.
++  # The bridge target has no dependency on these model implementation targets.
++  # Keep this direct: GN include checking does not accept a transitive edge.
+   sources = [
+     "account_avatar_fetcher.cc",
+     "manage_passwords_state.cc",
+@@ -71,6 +74,7 @@
+     "well_known_change_password_navigation_throttle.cc",
+   ]
+   deps = [
++    "//chrome/browser/ui:crack_native_dialog_bridge",
+     ":passwords",
+     "//base",
+     "//build:branding_buildflags",
+diff --git a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
+--- a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
++++ b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
+@@ -40,6 +40,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/chrome_pages.h"
++#include "chrome/browser/ui/crack_native_dialog_owner.h"
+ #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service.h"
+ #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service_factory.h"
+ #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promos_utils.h"
+@@ -212,7 +213,10 @@
+   }
+ }
+ 
+-ManagePasswordsUIController::~ManagePasswordsUIController() = default;
++ManagePasswordsUIController::~ManagePasswordsUIController() {
++  native_save_weak_factory_.InvalidateWeakPtrs();
++  native_save_dialog_owner_.reset();
++}
+ 
+ void ManagePasswordsUIController::OnPasswordSubmitted(
+     std::unique_ptr<PasswordFormManagerForUI> form_manager) {
+@@ -239,6 +243,13 @@
+   const auto saving_prompt_status = GetSavingPromptStatus();
+   if (saving_prompt_status == SavingPromptStatus::kCanShow) {
+     bubble_status_ = BubbleStatus::SHOULD_POP_UP;
++    if (crack::NativeDialogsEnabled() &&
++        !passwords_data_.client()->IsActorTaskActive() &&
++        ChromePasswordManagerClient::CanShowBubbleOnURL(
++            web_contents()->GetLastCommittedURL())) {
++      ShowNativeSavePasswordDialog();
++      return;
++    }
+   }
+   UpdateBubbleAndIconVisibility();
+   const GURL url = web_contents()->GetLastCommittedURL();
+@@ -251,6 +262,49 @@
+           feature_engagement::kIPHPasswordsSaveRecoveryPromoFeature);
+     }
+   }
++}
++
++void ManagePasswordsUIController::ShowNativeSavePasswordDialog() {
++  if (!native_save_dialog_owner_) {
++    native_save_dialog_owner_ =
++        std::make_unique<crack::NativeDialogOwner>(web_contents());
++  }
++  native_save_form_ = passwords_data_.form_manager();
++  base::DictValue fields;
++  fields.Set("kind", "password-save");
++  fields.Set("title", "Save this password?");
++  fields.Set("primaryLabel", "Save");
++  fields.Set("cancelLabel", "No");
++  fields.Set("auxiliaryLabel", "Never on this site");
++  OnBubbleShown();
++  native_save_dialog_owner_->Show(
++      std::move(fields), {"confirm", "cancel", "never", "dismiss"},
++      base::BindOnce(
++          [](base::WeakPtr<ManagePasswordsUIController> owner,
++             const PasswordFormManagerForUI* expected_form,
++             crack::NativeDialogResponse response) {
++            if (!owner || owner->native_save_form_ != expected_form ||
++                owner->passwords_data_.form_manager() != expected_form ||
++                owner->GetState() !=
++                    password_manager::ui::PENDING_PASSWORD_STATE) {
++              return;
++            }
++            owner->native_save_form_ = nullptr;
++            if (response == crack::NativeDialogResponse::kConfirm) {
++              // Read from the same live submitted form only at confirmation.
++              // Credentials are never sent through the UI protocol.
++              const auto pending = owner->GetPendingPassword();
++              owner->SavePassword(pending.username_value,
++                                   pending.password_value);
++            } else if (response == crack::NativeDialogResponse::kNever) {
++              owner->NeverSavePassword();
++            } else if (response == crack::NativeDialogResponse::kCancel) {
++              owner->OnNotNowClicked();
++            } else {
++              owner->OnNoInteraction();
++            }
++            if (owner) owner->OnBubbleHidden();
++          }, native_save_weak_factory_.GetWeakPtr(), native_save_form_.get()));
+ }
+ 
+ void ManagePasswordsUIController::OnUpdatePasswordSubmitted(
+@@ -1228,6 +1282,12 @@
+ }
+ 
+ void ManagePasswordsUIController::UpdateBubbleAndIconVisibility() {
++  if (native_save_dialog_owner_ && native_save_dialog_owner_->HasPending() &&
++      (GetState() != password_manager::ui::PENDING_PASSWORD_STATE ||
++       passwords_data_.form_manager() != native_save_form_)) {
++    native_save_form_ = nullptr;
++    native_save_dialog_owner_->CancelAll("request-destroyed");
++  }
+   // If we're not on a "webby" URL (e.g. "chrome://sign-in"), we shouldn't
+   // display either the bubble or the icon.
+   if (!ChromePasswordManagerClient::CanShowBubbleOnURL(
+@@ -1541,6 +1601,9 @@
+ }
+ 
+ void ManagePasswordsUIController::HideBubble(bool initiated_by_bubble_manager) {
++  if (native_save_dialog_owner_) {
++    native_save_dialog_owner_->CancelAll("request-destroyed");
++  }
+   is_mouse_hovered_ = false;
+   if (TabDialogs* tab_dialogs = TabDialogs::FromWebContents(web_contents())) {
+     tab_dialogs->HideManagePasswordsBubble();
+diff --git a/chrome/browser/ui/passwords/manage_passwords_ui_controller.h b/chrome/browser/ui/passwords/manage_passwords_ui_controller.h
+--- a/chrome/browser/ui/passwords/manage_passwords_ui_controller.h
++++ b/chrome/browser/ui/passwords/manage_passwords_ui_controller.h
+@@ -54,6 +54,8 @@
+ namespace actions {
+ class ActionItem;
+ }
++
++namespace crack { class NativeDialogOwner; }
+ 
+ class AccountChooserPrompt;
+ class AutoSigninFirstRunPrompt;
+@@ -364,6 +366,11 @@
+   // password bubble. Then sets the state to MANAGE_STATE.
+   void DestroyPopups();
+ 
++  void ShowNativeSavePasswordDialog();
++  std::unique_ptr<crack::NativeDialogOwner> native_save_dialog_owner_;
++  raw_ptr<const password_manager::PasswordFormManagerForUI> native_save_form_ = nullptr;
++
++
+   // content::WebContentsObserver:
+   void WebContentsDestroyed() override;
+ 
+@@ -466,6 +473,9 @@
+   // time the internal state of ManagePasswordsUIController has nothing to do
+   // with the old bubble.
+   // Invalidating all the weak pointers will detach the current bubble.
++  // Normal bubble presentation invalidates weak_ptr_factory_; the native
++  // request has a separate lifetime and checks the current form as well.
++  base::WeakPtrFactory<ManagePasswordsUIController> native_save_weak_factory_{this};
+   base::WeakPtrFactory<ManagePasswordsUIController> weak_ptr_factory_{this};
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+diff --git a/components/autofill/core/browser/payments/credit_card_save_manager.cc b/components/autofill/core/browser/payments/credit_card_save_manager.cc
+--- a/components/autofill/core/browser/payments/credit_card_save_manager.cc
++++ b/components/autofill/core/browser/payments/credit_card_save_manager.cc
+@@ -984,8 +984,12 @@
+ 
+     payments_autofill_client().ShowSaveCreditCardLocally(
+         card_save_candidate_, options,
+-        base::BindOnce(&CreditCardSaveManager::OnUserDidDecideOnLocalSave,
+-                       weak_ptr_factory_.GetWeakPtr()));
++        // Bind the submitted card and whether this offer showed a prompt.
++        // A later form may replace card_save_candidate_ while native UI waits;
++        // its response must never save or strike that replacement card.
++        base::BindOnce(&CreditCardSaveManager::OnUserDidDecideOnLocalSaveForOffer,
++                       weak_ptr_factory_.GetWeakPtr(), card_save_candidate_,
++                       show_save_prompt_.value_or(false)));
+   }
+   if (save_card_prompt_offer_decision_.has_value()) {
+     LogPromptOfferMetricForCreditCardSave(
+@@ -1129,6 +1133,15 @@
+ 
+ void CreditCardSaveManager::OnUserDidDecideOnLocalSave(
+     SaveCardOfferUserDecision user_decision) {
++  OnUserDidDecideOnLocalSaveForOffer(card_save_candidate_,
++                                    show_save_prompt_.value_or(false),
++                                    user_decision);
++}
++
++void CreditCardSaveManager::OnUserDidDecideOnLocalSaveForOffer(
++    CreditCard submitted_card,
++    bool prompt_was_shown,
++    SaveCardOfferUserDecision user_decision) {
+   switch (user_decision) {
+     case SaveCardOfferUserDecision::kAccepted:
+       autofill_metrics::LogSaveCreditCardPromptResultMetric(
+@@ -1137,26 +1150,27 @@
+       LogStrikesPresentWhenCardSaved(
+           /*is_local=*/true,
+           GetCreditCardSaveStrikeDatabase()->GetStrikes(
+-              base::UTF16ToUTF8(card_save_candidate_.LastFourDigits())));
++              base::UTF16ToUTF8(submitted_card.LastFourDigits())));
+       // Clear all CreditCardSave strikes for this card, in case it is later
+       // removed.
+       GetCreditCardSaveStrikeDatabase()->ClearStrikes(
+-          base::UTF16ToUTF8(card_save_candidate_.LastFourDigits()));
+-
+-      // Clear the CVC value from the `card_save_candidate_` if CVC storage
++          base::UTF16ToUTF8(submitted_card.LastFourDigits()));
++
++      // Clear the CVC value from the `submitted_card` if CVC storage
+       // isn't enabled.
+-      if (!card_save_candidate_.cvc().empty() && !IsCvcSaveFlowAllowed()) {
+-        card_save_candidate_.clear_cvc();
++      if (!submitted_card.cvc().empty() && !IsCvcSaveFlowAllowed()) {
++        submitted_card.clear_cvc();
+       }
+ 
+       payments_data_manager().OnAcceptedLocalCreditCardSave(
+-          card_save_candidate_);
++          submitted_card);
+       break;
+     case SaveCardOfferUserDecision::kDeclined:
+     case SaveCardOfferUserDecision::kIgnored:
+       autofill_metrics::LogSaveCreditCardPromptResultMetric(
+           SaveCardPromptResult::kClosed, /*is_upload_save=*/false);
+-      OnUserDidIgnoreOrDeclineSave(card_save_candidate_.LastFourDigits());
++      OnUserDidIgnoreOrDeclineSaveForOffer(submitted_card.LastFourDigits(),
++                                          prompt_was_shown);
+       break;
+   }
+ }
+@@ -1637,7 +1651,14 @@
+ 
+ void CreditCardSaveManager::OnUserDidIgnoreOrDeclineSave(
+     const std::u16string& card_last_four_digits) {
+-  if (show_save_prompt_.has_value() && show_save_prompt_.value()) {
++  OnUserDidIgnoreOrDeclineSaveForOffer(card_last_four_digits,
++                                      show_save_prompt_.value_or(false));
++}
++
++void CreditCardSaveManager::OnUserDidIgnoreOrDeclineSaveForOffer(
++    const std::u16string& card_last_four_digits,
++    bool prompt_was_shown) {
++  if (prompt_was_shown) {
+     // If the user rejected or ignored save and the offer-to-save bubble or
+     // infobar was actually shown (NOT just the icon if on desktop), count
+     // that as a strike against offering upload in the future.
+diff --git a/components/autofill/core/browser/payments/credit_card_save_manager.h b/components/autofill/core/browser/payments/credit_card_save_manager.h
+--- a/components/autofill/core/browser/payments/credit_card_save_manager.h
++++ b/components/autofill/core/browser/payments/credit_card_save_manager.h
+@@ -272,6 +272,13 @@
+       payments::PaymentsAutofillClient::SaveCardOfferUserDecision
+           user_decision);
+ 
++  // Snapshot-bound local offer. The submitted card/visibility must not be read
++  // from mutable state after another navigation/form has started an offer.
++  void OnUserDidDecideOnLocalSaveForOffer(
++      CreditCard submitted_card,
++      bool prompt_was_shown,
++      payments::PaymentsAutofillClient::SaveCardOfferUserDecision user_decision);
++
+   // Called once the user makes a decision with respect to the local CVC
+   // offer-to-save prompt.
+   void OnUserDidDecideOnCvcLocalSave(
+@@ -333,6 +340,9 @@
+   // provided that save was actually offered to the user.
+   void OnUserDidIgnoreOrDeclineSave(
+       const std::u16string& card_last_four_digits);
++  void OnUserDidIgnoreOrDeclineSaveForOffer(
++      const std::u16string& card_last_four_digits,
++      bool prompt_was_shown);
+ 
+   // Used for browsertests. Gives the |observer_for_testing_| a notification
+   // a strike change has been made.

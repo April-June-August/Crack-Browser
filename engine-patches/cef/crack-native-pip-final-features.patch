@@ -1,0 +1,68 @@
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+@@ -184,6 +184,8 @@
+ 
+   // Read native controller feature state even when Crack draws the controls.
+   bool PlayPauseVisibleForCrack() const { return show_play_pause_button_; }
++  bool NextTrackVisibleForCrack() const { return show_next_track_button_; }
++  bool PreviousTrackVisibleForCrack() const { return show_previous_track_button_; }
+   bool MicrophoneVisibleForCrack() const { return show_toggle_microphone_button_; }
+   bool CameraVisibleForCrack() const { return show_toggle_camera_button_; }
+   bool HangUpVisibleForCrack() const { return show_hang_up_button_; }
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -59,7 +59,13 @@
+   }
+   result.Set("status", 3);
+   result.Set("playing", false);
+-  if (!session) return result;
++  if (!session) {
++    if (method == "CrackMedia.action") {
++      result.Set("accepted", false);
++      result.Set("error", "Media session is not available");
++    }
++    return result;
++  }
+   const std::string identity = content::MediaSession::GetRequestIdFromWebContents(contents).ToString();
+   result.Set("sessionID", identity);
+   auto info = session->GetMediaSessionInfoSync();
+@@ -96,6 +102,8 @@
+     auto* controller = content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents);
+     if (auto* overlay = static_cast<VideoOverlayWindowViews*>(controller->GetWindowForTesting())) {
+       result.Set("pipPlayPauseVisible", overlay->PlayPauseVisibleForCrack());
++      result.Set("pipNextTrackVisible", overlay->NextTrackVisibleForCrack());
++      result.Set("pipPreviousTrackVisible", overlay->PreviousTrackVisibleForCrack());
+       result.Set("pipMicrophoneVisible", overlay->MicrophoneVisibleForCrack());
+       result.Set("pipCameraVisible", overlay->CameraVisibleForCrack());
+       result.Set("pipHangUpVisible", overlay->HangUpVisibleForCrack());
+@@ -163,7 +171,14 @@
+     }
+     session->EnterPictureInPicture();
+   }
+-  else if (*action == "exitPiP") session->ExitPictureInPicture();
++  else if (*action == "exitPiP") {
++    if (!contents->HasPictureInPictureVideo()) {
++      result.Set("accepted", false);
++      result.Set("error", "Picture in picture is not active for this content");
++      return result;
++    }
++    session->ExitPictureInPicture();
++  }
+   else if (*action == "externalControls") {
+     // CEF transport adaptation: Crack has already attached its source-bound
+     // native controls. Suppress Chromium's duplicate control/title layers,
+@@ -179,8 +194,12 @@
+     }
+   }
+   else if (*action == "closePiP") {
+-    if (contents->HasPictureInPictureVideo())
+-      content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents)->Close(params->FindBool("pause").value_or(false));
++    if (!contents->HasPictureInPictureVideo()) {
++      result.Set("accepted", false);
++      result.Set("error", "Picture in picture is not active for this content");
++      return result;
++    }
++    content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents)->Close(params->FindBool("pause").value_or(false));
+   }
+   else if (*action == "microphone") session->DidReceiveAction(Action::kToggleMicrophone);
+   else if (*action == "camera") session->DidReceiveAction(Action::kToggleCamera);

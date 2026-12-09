@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "key-event-ack.patch",
+  "patch_sha256": "a6f3a960dc088bbe7d5d84b88b50d9d3c6ae1e25ad986cf27f37d48540b109e4",
+  "files": [
+    {
+      "path": "cef/libcef/browser/browser_contents_delegate.h",
+      "before": "ae91848be5e69712ef5bcb2ef6542e67c40e55d7a215209a7cde44977ff71a2e",
+      "after": "9b87037fafb1c3f1d554716958df2db9299cb9b27bba29107f7ba34f7797f0ca"
+    },
+    {
+      "path": "cef/libcef/browser/browser_contents_delegate.cc",
+      "before": "15baa91d71870447dad94b82ee6296df6f5549e84fbc9cc1b0c707c4a340c610",
+      "after": "343494d0ab5a72dbe8ab9e863dbee5d0c37e08163d68dd6e081aa4e0f3f6dfc4"
+    }
+  ]
+}

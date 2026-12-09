@@ -1,0 +1,66 @@
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+@@ -181,6 +181,13 @@
+   // Returns true if the controls (e.g. close button, play/pause button) are
+   // visible.
+   bool AreControlsVisible() const;
++
++  // Read native controller feature state even when Crack draws the controls.
++  bool PlayPauseVisibleForCrack() const { return show_play_pause_button_; }
++  bool MicrophoneVisibleForCrack() const { return show_toggle_microphone_button_; }
++  bool CameraVisibleForCrack() const { return show_toggle_camera_button_; }
++  bool HangUpVisibleForCrack() const { return show_hang_up_button_; }
++
+ 
+   // Updates the controls view::Views to reflect |is_visible|. If the window is
+   // currently in motion, the update is queued until the end of motion. If
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -12,6 +12,11 @@
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+ #include "content/browser/media/media_web_contents_observer.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
++#include "cef/libcef/browser/browser_context.h"
++#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/content_settings/core/common/content_settings_types.h"
+ #include <algorithm>
+ #include <cmath>
+ #include "base/strings/utf_string_conversions.h"
+@@ -43,6 +48,14 @@
+   result.Set("documentPiP", contents->HasPictureInPictureDocument());
+   result.Set("fullscreen", contents->IsFullscreen());
+   result.Set("url", contents->GetLastCommittedURL().spec());
++  if (auto* context = CefBrowserContext::FromBrowserContext(contents->GetBrowserContext())) {
++    if (auto* profile = context->AsProfile()) {
++      auto* settings = HostContentSettingsMapFactory::GetForProfile(profile);
++      result.Set("autoPiPPermission", static_cast<int>(settings->GetContentSetting(
++          contents->GetLastCommittedURL(), contents->GetLastCommittedURL(),
++          ContentSettingsType::AUTO_PICTURE_IN_PICTURE)));
++    }
++  }
+   result.Set("status", 3);
+   result.Set("playing", false);
+   if (!session) return result;
+@@ -69,6 +82,7 @@
+   result.Set("artist", base::UTF16ToUTF8(metadata.artist));
+   if (auto* frame = session->GetRoutedFrame()) {
+     result.Set("origin", frame->GetLastCommittedOrigin().Serialize());
++    result.Set("routedURL", frame->GetLastCommittedURL().spec());
+   }
+   if (auto position = session->GetMediaSessionPosition()) {
+     double duration = position->duration().InSecondsF();
+@@ -79,6 +93,12 @@
+   }
+   if (contents->HasPictureInPictureVideo()) {
+     auto* controller = content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(contents);
++    if (auto* overlay = static_cast<VideoOverlayWindowViews*>(controller->GetWindowForTesting())) {
++      result.Set("pipPlayPauseVisible", overlay->PlayPauseVisibleForCrack());
++      result.Set("pipMicrophoneVisible", overlay->MicrophoneVisibleForCrack());
++      result.Set("pipCameraVisible", overlay->CameraVisibleForCrack());
++      result.Set("pipHangUpVisible", overlay->HangUpVisibleForCrack());
++    }
+     if (auto bounds = controller->GetWindowBoundsInScreen()) {
+       base::DictValue rect;
+       rect.Set("x", bounds->x()); rect.Set("y", bounds->y());

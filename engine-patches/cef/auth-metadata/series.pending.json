@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "status": "inactive-unbuilt",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "requires_active_patch_key": "0135e763f67056ef5feb330a2f84caf33b991fee42d2a25bb5aabf375bf2a701",
+  "requires_primary_manifest_sha256": "3c7eb4fc85f935b078df16e536ab223a0ac2de3049c59dae73db06dcb05d460e",
+  "requires_primary_patch_sha256": "06d548feace3959d9e42cb04fc29451d892e97b74af29a7892eb4339a0b50fa5",
+  "requires_predecessor_manifest_sha256": "c0bf6892e8bdc19816866a81e924c495ea9a3eeb48a9ada4c3466b9b485e6d48",
+  "requires_predecessor_patch_sha256": "e16573654e1e92c00a4dc942de4814b43668abe7d1b5cb1acf051c1e02382bd2",
+  "patch": "crack-auth-origin-trust.patch",
+  "patch_sha256": "4c84e9b33862204da5d2231f2055b893ab208d79e9402b1b233da78eedc0d3b4",
+  "files": [
+    {
+      "path": "cef/libcef/browser/devtools/devtools_controller.cc",
+      "base_sha256": "c2e6a846c87e37ebdb4cd046ce8b2567bb48f485cde46d685daa64b615869401",
+      "final_sha256": "39dec57512f0f874953e3fc482a2a4faccfd7c97ba3da3579b5d063d7f09a346"
+    }
+  ],
+  "gn_owners": {
+    "cef/BUILD.gn": [
+      "libcef_static"
+    ]
+  },
+  "existing_direct_dependencies": [
+    "//net",
+    "//url"
+  ]
+}

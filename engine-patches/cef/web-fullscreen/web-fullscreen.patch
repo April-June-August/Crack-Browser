@@ -1,0 +1,136 @@
+diff --git a/cef/libcef/browser/views/native_widget_mac.h b/cef/libcef/browser/views/native_widget_mac.h
+--- a/cef/libcef/browser/views/native_widget_mac.h
++++ b/cef/libcef/browser/views/native_widget_mac.h
+@@ -7,6 +7,7 @@
+ #pragma once
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "cef/include/internal/cef_ptr.h"
+ #include "ui/views/widget/native_widget_mac.h"
+ 
+@@ -43,6 +44,9 @@
+   void OnWindowFullscreenTransitionStart() override;
+   void OnWindowFullscreenTransitionComplete() override;
+   void OnWindowInitialized() override;
++  void SetFullscreen(bool fullscreen, int64_t target_display_id) override;
++  bool IsFullscreen() const override;
++  void Activate() override;
+ 
+  private:
+   const CefRefPtr<CefWindow> window_;
+@@ -51,8 +55,21 @@
+   // Returns true if the CefWindow is fully initialized.
+   bool IsCefWindowInitialized() const;
+ 
++  // Crack pane host: true when the active page of this browser window is
++  // shown by an embedder NSView instead of this (unshown) widget.
++  bool CrackHostsContentsExternally() const;
++
++  // Completes a fullscreen change of an embedder-hosted page.
++  void CompleteCrackContentsFullscreen();
++
+   raw_ptr<BrowserView, AcrossTasksDanglingUntriaged> browser_view_ = nullptr;
+   bool initialized_ = false;
++
++  // The fullscreen state of an embedder-hosted page. The embedder's own window
++  // presents it; this widget's NSWindow does not change.
++  bool crack_contents_fullscreen_ = false;
++
++  base::WeakPtrFactory<CefNativeWidgetMac> crack_weak_factory_{this};
+ };
+ 
+ #endif  // CEF_LIBCEF_BROWSER_VIEWS_NATIVE_WIDGET_MAC_H_
+diff --git a/cef/libcef/browser/views/native_widget_mac.mm b/cef/libcef/browser/views/native_widget_mac.mm
+--- a/cef/libcef/browser/views/native_widget_mac.mm
++++ b/cef/libcef/browser/views/native_widget_mac.mm
+@@ -4,6 +4,8 @@
+ 
+ #include "cef/libcef/browser/views/native_widget_mac.h"
+ 
++#include "base/functional/bind.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "cef/include/views/cef_window.h"
+ #include "cef/include/views/cef_window_delegate.h"
+ #include "cef/libcef/browser/views/ns_window.h"
+@@ -15,7 +17,11 @@
+ #include "chrome/browser/ui/views/frame/browser_native_widget_mac.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #import "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
++#include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
+ #import "ui/views/cocoa/native_widget_mac_ns_window_host.h"
++#include "ui/views/controls/webview/webview.h"
+ 
+ namespace {
+ 
+@@ -164,3 +170,68 @@
+ bool CefNativeWidgetMac::IsCefWindowInitialized() const {
+   return static_cast<CefWindowImpl*>(window_.get())->initialized();
+ }
++
++// Crack pane host: a page shown in an embedder NSView must not take this
++// unshown browser window into a fullscreen Space of its own. Chrome's
++// FullscreenController still runs tab fullscreen for the page, but the
++// window-level change is recorded here and the embedder, which receives
++// CefDisplayHandler::OnFullscreenModeChange, decides how its own window
++// presents the page. Exiting a state entered this way stays here even if
++// the page was returned to the widget in the meantime.
++void CefNativeWidgetMac::SetFullscreen(bool fullscreen,
++                                       int64_t target_display_id) {
++  if (crack_contents_fullscreen_ ||
++      (fullscreen && CrackHostsContentsExternally())) {
++    if (crack_contents_fullscreen_ == fullscreen) {
++      return;
++    }
++    crack_contents_fullscreen_ = fullscreen;
++    // A native transition reports completion asynchronously; keep that order
++    // so FullscreenController finishes its own bookkeeping first.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&CefNativeWidgetMac::CompleteCrackContentsFullscreen,
++                       crack_weak_factory_.GetWeakPtr()));
++    return;
++  }
++  views::NativeWidgetMac::SetFullscreen(fullscreen, target_display_id);
++}
++
++bool CefNativeWidgetMac::IsFullscreen() const {
++  return crack_contents_fullscreen_ || views::NativeWidgetMac::IsFullscreen();
++}
++
++// Crack pane host: the window of an embedder-hosted page is the embedder's.
++// Activating this unshown window would order it in on the Space it was
++// created on and switch to that Space; content asks for it, for example,
++// when a page enters fullscreen (WebContentsImpl::EnterFullscreenMode).
++void CefNativeWidgetMac::Activate() {
++  if (CrackHostsContentsExternally()) {
++    return;
++  }
++  views::NativeWidgetMac::Activate();
++}
++
++bool CefNativeWidgetMac::CrackHostsContentsExternally() const {
++  if (!browser_view_) {
++    return false;
++  }
++  views::WebView* web_view = browser_view_->GetActiveContentsWebView();
++  return web_view && web_view->crack_externally_hosted();
++}
++
++void CefNativeWidgetMac::CompleteCrackContentsFullscreen() {
++  if (!browser_view_ || !IsCefWindowInitialized()) {
++    return;
++  }
++  browser_view_->FullscreenStateChanged();
++  // The page's size may not change (for example when the embedder window is
++  // already fullscreen), so send the fullscreen grant to the renderer now
++  // instead of waiting for the next resize.
++  if (content::WebContents* contents = browser_view_->GetActiveWebContents()) {
++    if (content::RenderWidgetHostView* view =
++            contents->GetRenderWidgetHostView()) {
++      view->GetRenderWidgetHost()->SynchronizeVisualProperties();
++    }
++  }
++}

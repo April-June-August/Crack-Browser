@@ -1,0 +1,26 @@
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -888,6 +888,9 @@
+   }
+ 
+   bool IsExclusiveAccessBubbleDisplayed() const override {
++    // This query is confirmed; the hide-reason mapping is not.
++    if (crack::NativeDialogsEnabled()) return false;
++
+     return exclusive_access_bubble_ && (exclusive_access_bubble_->IsShowing() ||
+                                         exclusive_access_bubble_->IsVisible());
+   }
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -253,6 +253,9 @@
+ 
+ // static
+ base::FilePath ProfilePicker::GetPickerProfilePath() {
++  // Show already exits before this path can create a picker profile.
++  if (crack::NativeDialogsEnabled()) return base::FilePath();
++
+   return ProfileManager::GetSystemProfilePath();
+ }
+ 

@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "extension-popup.patch",
+  "patch_sha256": "9f497b710f5d6bf673756e208d2b8eac87d3c0490a6e4e6fc0d326ad0f42afb9",
+  "files": [
+    {
+      "path": "cef/libcef/browser/browser_info_manager.cc",
+      "before": "cea107eae125732c4ef8efdd77eae4a89fd5bb565c00d7bff4de695cf71a60c6",
+      "after": "af5648174fc88a437a7da96892fa6db975d43367fe98cbf02e8d02bdee59b213"
+    },
+    {
+      "path": "cef/libcef/browser/chrome/chrome_content_browser_client_cef_mac.mm",
+      "before": "48cc0eb3a33b6db664a2f8fa392ae8811bdefcf4a8e349f0904c17585132a754",
+      "after": "465f9fddc853265455d014111ed4b82b21194ab9e86071ee87cf3a06191c2f87"
+    },
+    {
+      "path": "cef/libcef/browser/chrome/crack_extension_popup_mac.mm",
+      "before": null,
+      "after": "9194c7311dfc42e8097343c810da2fb3d3abbfb81eb63a67962aa0fb7740ce9c"
+    },
+    {
+      "path": "chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc",
+      "before": "e7a7535a2969d745c2b61a61a38f194734bbac9536adcb14109a36d7b03699b6",
+      "after": "e12507354382b2807aa5da9cf4af11f7b1cdbcb2dea31499c4253d75d691a166"
+    },
+    {
+      "path": "chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc",
+      "before": "65085ebd090237fe9000006560326df6ffb25bc7c952d29da982ee4e2a28bf42",
+      "after": "325668849a22cbe942a21636ef5a17eeee97857e776a038133e07f125fdf8277"
+    },
+    {
+      "path": "chrome/browser/ui/views/extensions/extension_popup.cc",
+      "before": "3cd58690bec67df312bcfc4198924901772f46903fa95f1606f7b9e46efcd3a6",
+      "after": "a2001d5392f4d4dfe970a1e8d6865b0ce90efa757f8e992479bc4e1dfecdb530"
+    },
+    {
+      "path": "extensions/browser/extension_action.cc",
+      "before": "cb6943b27b7ce823e5746cf4948d4c684c952ceebf6aa2b2afa124813975c5eb",
+      "after": "36974e7589d7d280350c26d4c5f45519d6d8ea51237e8adf03021f7efe181a7b"
+    },
+    {
+      "path": "extensions/browser/icon_util.cc",
+      "before": "55e084a3ced904b67980002807f76eb03cd20660f77468bd1862c543b708e2ac",
+      "after": "73c33353d3db96e838783d3b5e9dc0785b87b1215df2cfe4e63509601e9a3357"
+    }
+  ]
+}

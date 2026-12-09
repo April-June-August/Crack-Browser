@@ -1,0 +1,115 @@
+--- a/libcef/renderer/frame_impl.h
++++ b/libcef/renderer/frame_impl.h
+@@ -96,6 +96,10 @@
+   // WebContentsDelegate::DraggableRegionsChanged.
+   void OnDraggableRegionsChanged();
+ 
++  // Private Crack protocol. No CEF C/C++ API or exported ABI changes.
++  bool HandleCraNativeEditMessage(const std::string& name,
++                                  const base::ListValue& arguments);
++
+   // Execute an action on the associated WebLocalFrame. This will queue the
+   // action if the JavaScript context is not yet created.
+   using LocalFrameAction =
+--- a/libcef/renderer/frame_impl.cc
++++ b/libcef/renderer/frame_impl.cc
+@@ -815,6 +815,9 @@
+ 
+ void CefFrameImpl::SendMessage(const std::string& name,
+                                base::ListValue arguments) {
++  if (HandleCraNativeEditMessage(name, arguments)) {
++    return;
++  }
+   if (auto app = CefAppManager::Get()->GetApplication()) {
+     if (auto handler = app->GetRenderProcessHandler()) {
+       CefRefPtr<CefProcessMessageImpl> message(
+@@ -824,6 +827,89 @@
+                                         message.get());
+     }
+   }
++}
++
++bool CefFrameImpl::HandleCraNativeEditMessage(
++    const std::string& name,
++    const base::ListValue& arguments) {
++  CEF_REQUIRE_RT_RETURN(false);
++  const bool probe = name == "Crack.NativeEdit.Probe.v1";
++  if (!probe && name != "Crack.NativeEdit.Execute.v1") {
++    return false;
++  }
++  // Reserved malformed messages are consumed without executing any command.
++  if (arguments.size() != (probe ? 4u : 6u) ||
++      !arguments[0].is_int() || arguments[0].GetInt() != 1 ||
++      !arguments[1].is_string() || arguments[1].GetString().empty() ||
++      !arguments[2].is_int() || !arguments[3].is_string() ||
++      (!probe && (!arguments[4].is_string() || !arguments[5].is_string()))) {
++    return true;
++  }
++  if (!frame_ || !browser_ ||
++      arguments[2].GetInt() != browser_->GetIdentifier() ||
++      arguments[3].GetString() != GetIdentifier().ToString()) {
++    return true;
++  }
++  const std::string command = probe ? "" : arguments[5].GetString();
++  if (!probe && command != "Undo" && command != "Redo") {
++    return true;
++  }
++
++  // ExecuteCommand can synchronously run beforeinput script which detaches us.
++  CefRefPtr<CefFrameImpl> self = this;
++  // Native editor identity belongs to the Document, independently of V8.
++  // A script-free page may have no main-world context; isolated worlds must
++  // not invalidate this identity. Blink supplies a unique token per Document.
++  const auto document = frame_->GetDocument();
++  const std::string epoch_string =
++      document.IsNull() ? "" : document.Token().ToString();
++  auto reply = [&](const char* response_name, bool append_handled, bool handled) {
++    // A missing/stale editor is never a synthetic "not handled" result.
++    if (!frame_ || !browser_) {
++      return;
++    }
++    auto message = CefProcessMessage::Create(response_name);
++    auto values = message->GetArgumentList();
++    values->SetInt(0, 1);
++    values->SetString(1, arguments[1].GetString());
++    values->SetInt(2, arguments[2].GetInt());
++    values->SetString(3, arguments[3].GetString());
++    if (probe) {
++      values->SetString(4, epoch_string);
++    } else {
++      values->SetString(4, arguments[4].GetString());
++      values->SetString(5, command);
++      if (append_handled) {
++        values->SetBool(6, handled);
++      }
++    }
++    SendProcessMessage(PID_BROWSER, message);
++  };
++  if (document.IsNull() || attach_denied_ ||
++      blink_glue::IsInBackForwardCache(frame_) ||
++      (!probe && arguments[4].GetString() != epoch_string)) {
++    reply("Crack.NativeEdit.Unavailable.v1", false, false);
++    return true;
++  }
++  if (probe) {
++    reply("Crack.NativeEdit.Capabilities.v1", false, false);
++    return true;
++  }
++
++  // This is the exact Blink native menu/key-binding command path, including
++  // beforeinput cancellation and plugin handling. Never run document.execCommand
++  // or infer the result from focus, DOM changes, elapsed time or CanUndo state.
++  // Do not queue this action for a future context in ExecuteOnLocalFrame().
++  const bool handled = frame_->ExecuteCommand(blink::WebString::FromUtf8(command));
++  if (!frame_ || attach_denied_ ||
++      blink_glue::IsInBackForwardCache(frame_) ||
++      frame_->GetDocument().IsNull() ||
++      frame_->GetDocument().Token().ToString() != epoch_string) {
++    reply("Crack.NativeEdit.Unavailable.v1", false, false);
++    return true;
++  }
++  reply("Crack.NativeEdit.Result.v1", true, handled);
++  return true;
+ }
+ 
+ void CefFrameImpl::SendSharedMemoryRegion(

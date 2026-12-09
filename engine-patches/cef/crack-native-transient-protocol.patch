@@ -1,0 +1,21 @@
+--- a/libcef/browser/devtools/devtools_controller.cc
++++ b/libcef/browser/devtools/devtools_controller.cc
+@@ -363,6 +363,18 @@
+   // first-mouse handling (among other Chromium debugger-dependent policies).
+   // Observers can receive our results without an agent; attach only for actual
+   // protocol requests below. Keep the ordinary DevTools path unchanged.
++
++  // End only Crack's one-shot protocol client after its last result/timeout.
++  // This leaves independently attached DevTools frontends and remote clients
++  // intact. Native result observers remain registered without an agent.
++  if (message == R"({"method":"CrackProtocol.releaseTransientSession"})") {
++    if (agent_host_) {
++      auto host = agent_host_;
++      host->DetachClient(this);
++      AgentHostClosed(host.get());
++    }
++    return true;
++  }
+ 
+   // Viewport previews use the same native surface snapshot operation as
+   // Page.captureScreenshot, without creating a debugging session. The Swift

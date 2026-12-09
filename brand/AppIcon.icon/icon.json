@@ -1,0 +1,112 @@
+{
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.94902,0.85098,0.69020,1.00000"
+  },
+  "groups": [
+    {
+      "name": "Crest and face",
+      "layers": [
+        {
+          "name": "Eye",
+          "image-name": "Eye.svg"
+        },
+        {
+          "name": "Scarlet crest",
+          "image-name": "Scarlet-crest.svg"
+        },
+        {
+          "name": "Cheek flash",
+          "image-name": "Cheek-flash.svg"
+        },
+        {
+          "name": "Wood chips",
+          "image-name": "Wood-chips.svg"
+        },
+        {
+          "name": "Chisel bill",
+          "image-name": "Chisel-bill.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.19
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.07
+      }
+    },
+    {
+      "name": "Folded wing",
+      "layers": [
+        {
+          "name": "Wing blaze",
+          "image-name": "Wing-blaze.svg"
+        },
+        {
+          "name": "Flight feathers",
+          "image-name": "Flight-feathers.svg"
+        },
+        {
+          "name": "Throat and breast",
+          "image-name": "Throat-and-breast.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.23
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.1
+      }
+    },
+    {
+      "name": "Silhouette",
+      "layers": [
+        {
+          "name": "Body and bracing tail",
+          "image-name": "Body-and-bracing-tail.svg"
+        },
+        {
+          "name": "Grip",
+          "image-name": "Grip.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.22
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.08
+      }
+    },
+    {
+      "name": "Birch",
+      "layers": [
+        {
+          "name": "Birch grain",
+          "image-name": "Birch-grain.svg"
+        },
+        {
+          "name": "Cut branch",
+          "image-name": "Cut-branch.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.13
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

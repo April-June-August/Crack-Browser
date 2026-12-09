@@ -1,0 +1,29 @@
+diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -554,6 +554,13 @@
+ }
+ 
+ gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
++  if (HasExternalVisualLayoutForCrack()) {
++    // App policy owns the logical limits while a visual lease is active. The
++    // native widget raises every requested bounds to this size and keeps the
++    // top-left corner, so the stock lower bound would hold the window above
++    // the leased bounds and leave the content frame at its bottom-left corner.
++    return gfx::Size();
++  }
+   if (IsOverlayViewShown()) {
+     // Make sure that our minimum is sufficiently large to enclose the bubble,
+     // plus some margin to make it look nicer.
+@@ -566,6 +573,11 @@
+ }
+ 
+ gfx::Size VideoOverlayWindowViews::GetMaximumSize() const {
++  if (HasExternalVisualLayoutForCrack()) {
++    // The same applies to the upper bound, which the native widget also
++    // enforces on requested bounds. An empty size means no maximum.
++    return gfx::Size();
++  }
+   return max_size_;
+ }
+ 

@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<g transform="translate(512 512) scale(1.07) translate(-571 -512)"><defs><linearGradient id="ink" x1="18%" y1="0%" x2="76%" y2="100%"><stop stop-color="#435458"/><stop offset="1" stop-color="#172C2F"/></linearGradient></defs><path d="M 605 320 Q 611 310 624 311 C 655 313 681 319 709 325 Q 714 326 708 332 C 676 346 644 355 610 358 Q 602 358 604 349 Z" fill="url(#ink)" fill-rule="evenodd"/></g>
+</svg>

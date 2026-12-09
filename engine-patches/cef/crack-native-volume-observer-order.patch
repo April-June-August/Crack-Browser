@@ -1,0 +1,23 @@
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -1784,6 +1784,11 @@
+       std::move(media_player_remote), AddMediaPlayerObserverAndPassReceiver(),
+       web_media_player_->GetPlayerId());
+ 
++  // The associated receiver must first be serialized onto the host pipe.
++  // Sending during endpoint creation would fail pending_association().
++  for (auto& connected : media_player_observer_remote_set_->Value())
++    connected->OnVolumeChanged(volume_);
++
+   if (GetLayoutObject())
+     GetLayoutObject()->SetShouldDoFullPaintInvalidation();
+   // Make sure if we create/re-create the WebMediaPlayer that we update our
+@@ -5334,8 +5339,6 @@
+   media_player_observer_remote_set_->Value().Add(
+       std::move(observer),
+       GetDocument().GetTaskRunner(TaskType::kInternalMedia));
+-  for (auto& connected : media_player_observer_remote_set_->Value())
+-    connected->OnVolumeChanged(volume_);
+   return observer_receiver;
+ }
+ 

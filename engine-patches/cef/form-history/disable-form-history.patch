@@ -1,0 +1,82 @@
+diff --git a/chrome/browser/autofill/autocomplete_history_manager_factory.cc b/chrome/browser/autofill/autocomplete_history_manager_factory.cc
+--- a/chrome/browser/autofill/autocomplete_history_manager_factory.cc
++++ b/chrome/browser/autofill/autocomplete_history_manager_factory.cc
+@@ -6,9 +6,12 @@
+ 
+ #include "base/no_destructor.h"
+ #include "chrome/browser/profiles/profile.h"
+-#include "chrome/browser/webdata_services/web_data_service_factory.h"
+ #include "components/autofill/core/browser/single_field_fillers/autocomplete/autocomplete_history_manager.h"
+ #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
++
++// Lets Crack packaging reject engines that can still record form history.
++extern "C" __attribute__((visibility("default"))) void
++cef_crack_form_history_disabled_v1() {}
+ 
+ namespace autofill {
+ 
+@@ -37,21 +40,18 @@
+               // TODO(crbug.com/41488885): Check if this service is needed for
+               // Ash Internals.
+               .WithAshInternals(ProfileSelection::kRedirectedToOriginal)
+-              .Build()) {
+-  DependsOn(WebDataServiceFactory::GetInstance());
+-}
++              .Build()) {}
+ 
+ AutocompleteHistoryManagerFactory::~AutocompleteHistoryManagerFactory() =
+     default;
+ 
+ std::unique_ptr<KeyedService>
+ AutocompleteHistoryManagerFactory::BuildServiceInstanceForBrowserContext(
+-    content::BrowserContext* context) const {
+-  Profile* profile = Profile::FromBrowserContext(context);
+-  auto local_storage = WebDataServiceFactory::GetAutofillWebDataForProfile(
+-      profile, ServiceAccessType::EXPLICIT_ACCESS);
+-  return std::make_unique<AutocompleteHistoryManager>(local_storage,
+-                                                      profile->GetPrefs());
++    content::BrowserContext*) const {
++  // The single-field router expects a manager. Without a database it cannot
++  // suggest, learn, or migrate form history. Address and payment autofill use
++  // their own services.
++  return std::make_unique<AutocompleteHistoryManager>(nullptr, nullptr);
+ }
+ 
+ }  // namespace autofill
+diff --git a/components/autofill/core/browser/webdata/autocomplete/autocomplete_table.cc b/components/autofill/core/browser/webdata/autocomplete/autocomplete_table.cc
+--- a/components/autofill/core/browser/webdata/autocomplete/autocomplete_table.cc
++++ b/components/autofill/core/browser/webdata/autocomplete/autocomplete_table.cc
+@@ -369,30 +369,9 @@
+ }
+ 
+ bool AutocompleteTable::UpdateAutocompleteEntries(
+-    const std::vector<AutocompleteEntry>& entries) {
+-  if (entries.empty()) {
+-    return true;
+-  }
+-
+-  // Remove all existing entries.
+-  for (const auto& entry : entries) {
+-    sql::Statement s;
+-    sql::DeleteBuilder(*db(), s, kAutocompleteTable,
+-                       /*where_clause=*/"name = ? AND value = ?");
+-    s.BindString16(0, entry.key().name());
+-    s.BindString16(1, entry.key().value());
+-    if (!s.Run()) {
+-      return false;
+-    }
+-  }
+-
+-  // Insert all the supplied autofill entries.
+-  for (const auto& entry : entries) {
+-    if (!InsertAutocompleteEntry(entry)) {
+-      return false;
+-    }
+-  }
+-
++    const std::vector<AutocompleteEntry>&) {
++  // Imports and sync bypass the history manager. Discard their form history
++  // writes while keeping existing entries available for browsing-data removal.
+   return true;
+ }
+ 

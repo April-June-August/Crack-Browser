@@ -1,0 +1,34 @@
+diff --git a/chrome/browser/ui/views/frame/contents_web_view.cc b/chrome/browser/ui/views/frame/contents_web_view.cc
+--- a/chrome/browser/ui/views/frame/contents_web_view.cc
++++ b/chrome/browser/ui/views/frame/contents_web_view.cc
+@@ -197,6 +197,7 @@
+ #endif
+ 
+ void ContentsWebView::UpdateBackgroundColor() {
++  bool transparent_document_pip = false;
+ #if !BUILDFLAG(IS_CHROMEOS)
+   auto* browser_view = GetWidget() ? BrowserView::GetBrowserViewForNativeWindow(
+                                          GetWidget()->GetNativeWindow())
+@@ -205,6 +206,7 @@
+       PictureInPictureWindowManager::IsTransparentDocumentPictureInPicture(
+           browser_view->GetDocumentPictureInPictureOptions())) {
+     background_visible_ = false;
++    transparent_document_pip = true;
+     if (web_contents()) {
+       web_contents()->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+     }
+@@ -226,6 +228,14 @@
+   auto* background_layer = layer()->AsSolidColor();
+   background_layer->SetColor(
+       SkColor4f::FromColor(background_visible_ ? color : SK_ColorTRANSPARENT));
++
++  // An embedder hides this background so that the theme color is not applied
++  // to its page. That must not make an ordinary page transparent: the page
++  // keeps the background color the embedder set on its view. Only a
++  // transparent document picture-in-picture page is cleared here.
++  if (!background_visible_ && !transparent_document_pip) {
++    return;
++  }
+ 
+   SafeInvoke(web_contents())
+       .Then(&content::WebContents::GetRenderWidgetHostView)

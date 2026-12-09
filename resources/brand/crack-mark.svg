@@ -1,0 +1,113 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="768" viewBox="128 128 768 768">
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Cut-branch-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#B88047" />
+        <stop offset="1" stop-color="#96642F" />
+      </linearGradient>
+    </defs>
+    <path d="M 473 806 Q 469 817 481 824 L 512 839 Q 523 845 531 827 C 594 684 665 518 748 375 Q 757 359 774 350 L 797 336 Q 803 330 796 326 L 788 323 Q 784 322 778 326 L 762 335 Q 758 336 759 331 L 818 206 Q 819 201 813 200 L 804 202 L 792 188 Q 787 181 782 190 L 724 303 L 733 317 L 710 335 L 715 346 L 701 361 C 622 516 541 675 473 806 Z" fill="url(#Cut-branch-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Birch-grain-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#F9CE8B" />
+        <stop offset="1" stop-color="#E8AC5D" />
+      </linearGradient>
+    </defs>
+    <path d="M 761 276 Q 772 277 781 284 L 775 288 Q 768 282 759 281 Z M 648 509 Q 658 507 677 517 L 674 524 Q 662 515 645 514 Z M 553 724 Q 567 722 581 731 L 577 737 Q 564 729 551 729 Z" fill="url(#Birch-grain-ink)" fill-rule="evenodd" />
+  </g>
+  <defs>
+    <linearGradient id="Grip-near" x1="0%" y1="25%" x2="85%" y2="70%">
+      <stop stop-color="#746F5E" />
+      <stop offset="1" stop-color="#534F44" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <path transform="translate(7 -13)" fill="#625E51" d="       M 532 568 C 551 569 559 578 575 578       C 581 578 584 576 588 571 L 597 560       C 601 555 605 553 609 554 C 613 555 615 558 615 563       C 612 560 610 559 608 559 Q 605 559 602 564 L 595 576       Q 592 581 587 585 C 584 587 582 591 581 596       Q 579 606 574 609 Q 572 610 569 609       C 574 605 574 597 574 591 Q 574 588 568 587       C 552 585 538 583 526 582 Z" />
+    <path fill="url(#Grip-near)" d="       M 504 604 C 520 605 534 614 546 617       C 551 618 555 621 560 622 Q 566 622 570 615       C 574 609 576 603 583 599 Q 585 598 589 597       C 593 596 597 598 599 600 Q 602 603 602 608       Q 598 604 595 603 Q 590 601 587 605       C 583 608 582 614 578 620 L 574 626       Q 581 622 586 617 C 590 612 595 611 599 613 Q 603 615 604 620       Q 599 616 596 617 Q 592 617 589 622       C 583 629 577 632 570 634 Q 565 635 563 640       C 560 647 559 651 557 657 Q 555 662 558 667       Q 551 664 551 659 C 551 655 553 652 554 649       L 557 635 Q 557 633 552 632       C 536 629 518 624 501 621 Z" />
+    <path fill="#393A33" d="       M 614 542 Q 622 540 622 550 Q 619 546 615 546 Z       M 594 597 Q 602 598 602 608 Q 599 604 595 603 Z       M 599 613 Q 603 615 604 620 Q 600 617 597 617 Z       M 552 656 L 557 657 Q 555 662 558 667 Q 550 663 552 656 Z" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Body-and-bracing-tail-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#293638" />
+        <stop offset="1" stop-color="#172628" />
+      </linearGradient>
+    </defs>
+    <path d="M 553 244 C 601 244 634 276 637 320 C 641 350 626 374 598 394 C 581 406 574 427 579 451 C 590 504 577 559 547 610 C 523 650 497 675 459 695 C 452 728 462 759 480 804 L 493 831 Q 497 844 485 839 C 445 821 410 783 386 740 Q 382 745 377 745 C 348 694 324 643 320 586 C 314 492 373 433 419 383 C 449 350 443 318 451 292 C 467 255 513 240 553 244 Z" fill="url(#Body-and-bracing-tail-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Throat-and-breast-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#FFF8DE" />
+        <stop offset="1" stop-color="#EDDEB5" />
+      </linearGradient>
+    </defs>
+    <path d="M 595 345 C 621 340 634 349 625 367 C 615 384 593 396 584 414 C 568 448 587 471 576 515 C 565 555 543 587 506 616 C 513 582 510 549 498 521 C 480 480 466 452 476 430 C 485 408 521 398 550 387 C 575 377 586 360 595 345 Z" fill="url(#Throat-and-breast-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Flight-feathers-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#435B5A" />
+        <stop offset="1" stop-color="#1C3334" />
+      </linearGradient>
+    </defs>
+    <path d="M 466 419 C 498 412 519 440 517 479 C 513 549 466 620 402 669 L 357 699 Q 349 704 348 694 C 339 614 335 546 372 487 C 396 447 436 421 466 419 Z" fill="url(#Flight-feathers-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Wing-blaze-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#FFF1CE" />
+        <stop offset="1" stop-color="#F6DBA3" />
+      </linearGradient>
+    </defs>
+    <path d="M 464 451 C 440 477 406 491 373 506 L 360 538 C 397 527 450 500 474 463 Q 485 444 477 443 Q 473 442 464 451 Z M 425 526 C 408 538 387 548 365 555 L 360 570 C 383 564 411 551 430 534 Q 437 526 432 524 Z" fill="url(#Wing-blaze-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Chisel-bill-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#435458" />
+        <stop offset="1" stop-color="#172C2F" />
+      </linearGradient>
+    </defs>
+    <path d="M 605 320 Q 611 310 624 311 C 655 313 681 319 709 325 Q 714 326 708 332 C 676 346 644 355 610 358 Q 602 358 604 349 Z" fill="url(#Chisel-bill-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Wood-chips-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#CC843C" />
+        <stop offset="1" stop-color="#AB642F" />
+      </linearGradient>
+    </defs>
+    <path d="M 679 285 Q 679 278 684 281 L 702 293 Q 706 298 700 298 L 684 295 Z M 702 262 Q 703 257 706 260 L 715 273 Q 716 278 711 277 L 704 273 Z" fill="url(#Wood-chips-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Cheek-flash-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#FFFAE5" />
+        <stop offset="1" stop-color="#F0DCAD" />
+      </linearGradient>
+    </defs>
+    <path d="M 450 321 C 480 292 520 281 561 282 C 595 283 618 298 628 313 C 603 310 588 318 575 335 C 559 354 539 366 514 371 C 482 378 456 386 430 405 Q 437 383 457 362 C 477 342 494 330 517 319 C 492 314 471 316 450 321 Z" fill="url(#Cheek-flash-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Scarlet-crest-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#FA5B3F" />
+        <stop offset="1" stop-color="#CE3035" />
+      </linearGradient>
+    </defs>
+    <path d="M 623 304 C 609 274 589 246 551 228 C 512 209 453 204 385 202 Q 376 201 383 209 L 412 236 L 376 232 Q 366 230 374 238 L 422 274 L 393 273 Q 385 273 393 280 L 444 309 C 474 287 513 273 551 276 C 583 278 603 288 623 304 Z" fill="url(#Scarlet-crest-ink)" fill-rule="evenodd" />
+  </g>
+  <g transform="translate(512 512) scale(1.07) translate(-571 -512)">
+    <defs>
+      <linearGradient id="Eye-ink" x1="18%" y1="0%" x2="76%" y2="100%">
+        <stop stop-color="#1C3332" />
+        <stop offset="1" stop-color="#102327" />
+      </linearGradient>
+    </defs>
+    <path d="M 598 310 A 12 12 0 1 1 574 310 A 12 12 0 1 1 598 310 Z" fill="url(#Eye-ink)" fill-rule="evenodd" />
+  </g>
+</svg>

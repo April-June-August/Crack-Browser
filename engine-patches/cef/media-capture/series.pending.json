@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "media-capture.patch",
+  "patch_sha256": "26b6fb99d09901fb81e315c0cb1ac70793dbe0323999e641c4ff0600c556a8f1",
+  "files": [
+    {
+      "path": "cef/libcef/browser/browser_host_base.cc",
+      "before": "d593c15c931ffa7de4eeb9d1b54ac04b82db9abe2d89c8144089ebed0888b06c",
+      "after": "81fef3bd8549636c8a1f9a6a0f4c015a524d3c0fc1287c7f0534186c529a7769"
+    },
+    {
+      "path": "cef/libcef/browser/media_stream_registrar.cc",
+      "before": "cecafb701473390271b130135652115cf3c839d354e46458f573f44c824ccdc7",
+      "after": "506a7fcf6897c99a5fb7f97af1e75905c517806b53148101186c8768e9ca4530"
+    },
+    {
+      "path": "cef/libcef/browser/media_stream_registrar.h",
+      "before": "e63335871fed4e4b1277bb7f3947409a68818b91c6fe3cd4e5a1aa525027fd7a",
+      "after": "6d80c910145c93287c5feb9078b498b51f462396b77f5468af47d96dab1d984a"
+    }
+  ]
+}

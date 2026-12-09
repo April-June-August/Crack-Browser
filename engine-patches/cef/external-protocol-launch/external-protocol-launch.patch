@@ -1,0 +1,115 @@
+diff --git a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
+--- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
++++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
+@@ -8,6 +8,7 @@
+ #include <tuple>
+ 
+ #include "base/command_line.h"
++#include "base/functional/bind.h"
+ #include "base/path_service.h"
+ #include "cef/include/wrapper/cef_library_loader.h"
+ #include "cef/libcef/browser/browser_frame.h"
+@@ -24,29 +25,38 @@
+ #include "cef/libcef/browser/net_service/resource_request_handler_wrapper.h"
+ #include "cef/libcef/browser/prefs/browser_prefs.h"
+ #include "cef/libcef/browser/prefs/renderer_prefs.h"
++#include "cef/libcef/browser/thread_util.h"
+ #include "cef/libcef/browser/x509_certificate_impl.h"
+ #include "cef/libcef/common/app_manager.h"
+ #include "cef/libcef/common/cef_switches.h"
+ #include "cef/libcef/common/command_line_impl.h"
++#include "cef/libcef/common/frame_util.h"
+ #include "chrome/browser/chrome_browser_main.h"
++#include "chrome/browser/external_protocol/external_protocol_handler.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "components/performance_manager/embedder/performance_manager_registry.h"
++#include "content/public/browser/browser_task_traits.h"
++#include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/client_certificate_delegate.h"
+ #include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_switches.h"
+ #include "net/ssl/ssl_cert_request_info.h"
+ #include "net/ssl/ssl_private_key.h"
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+ #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
++#include "ui/base/page_transition_types.h"
++#include "url/gurl.h"
+ 
+ #if !BUILDFLAG(IS_MAC)
+ #include "cef/libcef/browser/chrome/chrome_web_contents_view_delegate_cef.h"
+@@ -776,3 +786,64 @@
+   return std::make_unique<ChromeWebContentsViewDelegateCef>(web_contents);
+ }
+ #endif
++
++// Crack: a page asked for new contents (a popup, or a link opened in a new tab
++// or window) at a URL that another application opens. The embedder creates no
++// new contents for such a request, as Arc creates none; the page that asked
++// starts the launch instead. Chromium checks it as it checks a launch from that
++// page: blocked schemes, the per-origin decisions the user stored, one launch
++// per user activation, and the prompt, which the embedder may present itself
++// (cef_crack_external_protocol_set_handler_v1). Returns false, and starts
++// nothing, when the browser, the frame or the URL is unknown, or when the frame
++// does not belong to the browser.
++extern "C" CEF_EXPORT bool cef_crack_external_protocol_launch_v1(
++    int browser_id,
++    const char* frame_identifier,
++    const char* url,
++    bool user_gesture) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  if (!frame_identifier || !url) {
++    return false;
++  }
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  content::WebContents* contents =
++      browser && browser->IsValid() ? browser->GetWebContents() : nullptr;
++  const GURL target(url);
++  const std::optional<content::GlobalRenderFrameHostToken> token =
++      frame_util::ParseFrameIdentifier(frame_identifier);
++  content::RenderFrameHost* frame =
++      token ? content::RenderFrameHost::FromFrameToken(*token) : nullptr;
++  if (!contents || contents->IsBeingDestroyed() || !target.is_valid() ||
++      !frame || content::WebContents::FromRenderFrameHost(frame) != contents) {
++    return false;
++  }
++  // Like a navigation, the launch runs in a task of its own rather than inside
++  // the request that asked for the new contents.
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](const GURL& url,
++             const content::GlobalRenderFrameHostToken& frame_token,
++             bool user_gesture) {
++            content::RenderFrameHost* frame =
++                content::RenderFrameHost::FromFrameToken(frame_token);
++            content::WebContents* contents =
++                frame ? content::WebContents::FromRenderFrameHost(frame)
++                      : nullptr;
++            if (!contents || contents->IsBeingDestroyed()) {
++              return;
++            }
++            ExternalProtocolHandler::LaunchUrl(
++                url,
++                base::BindRepeating(
++                    [](base::WeakPtr<content::WebContents> weak_contents) {
++                      return weak_contents.get();
++                    },
++                    contents->GetWeakPtr()),
++                ui::PAGE_TRANSITION_LINK, user_gesture,
++                frame->IsNestedWithinFencedFrame(),
++                frame->GetLastCommittedOrigin(), frame->GetWeakDocumentPtr());
++          },
++          target, *token, user_gesture));
++  return true;
++}

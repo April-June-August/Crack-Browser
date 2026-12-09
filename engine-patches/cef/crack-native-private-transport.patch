@@ -1,0 +1,50 @@
+--- a/libcef/browser/devtools/devtools_controller.cc
++++ b/libcef/browser/devtools/devtools_controller.cc
+@@ -354,9 +354,11 @@
+ bool CefDevToolsController::SendDevToolsMessage(
+     const std::string_view& message) {
+   CEF_REQUIRE_UIT();
+-  if (!EnsureAgentHost()) {
+-    return false;
+-  }
++  // Private native requests do not use a DevTools agent. Attaching one here
++  // marks every media-polled page as debugger-attached, which changes macOS
++  // first-mouse handling (among other Chromium debugger-dependent policies).
++  // Observers can receive our results without an agent; attach only for actual
++  // protocol requests below. Keep the ordinary DevTools path unchanged.
+ 
+   // Crack-only transport of Arc's native clear-site-data-and-reload operation.
+   // The caller cannot supply an origin, context, mask or reload target.
+@@ -369,7 +371,7 @@
+         auto reply = base::BindOnce(
+             [](base::WeakPtr<CefDevToolsController> controller, int message_id,
+                bool completed) {
+-              if (!controller || !controller->agent_host_) return;
++              if (!controller) return;
+               base::DictValue response;
+               response.Set("id", message_id);
+               base::DictValue result;
+@@ -378,7 +380,7 @@
+               std::string wire;
+               base::JSONWriter::Write(response, &wire);
+               controller->DispatchProtocolMessage(
+-                  controller->agent_host_.get(), base::as_bytes(base::span(wire)));
++                  nullptr, base::as_bytes(base::span(wire)));
+             }, GetWeakPtr(), *id);
+         auto* contents = inspected_contents_.get();
+         if (!contents || contents->IsBeingDestroyed()) {
+@@ -421,10 +423,13 @@
+                                              request->FindDict("params")));
+         std::string wire;
+         base::JSONWriter::Write(response, &wire);
+-        DispatchProtocolMessage(agent_host_.get(), base::as_bytes(base::span(wire)));
++        DispatchProtocolMessage(nullptr, base::as_bytes(base::span(wire)));
+         return true;
+       }
+     }
++  }
++  if (!EnsureAgentHost()) {
++    return false;
+   }
+   agent_host_->DispatchProtocolMessage(this,
+                                        base::as_bytes(base::span(message)));

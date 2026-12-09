@@ -1,0 +1,174 @@
+--- a/media/mojo/mojom/media_player.mojom
++++ b/media/mojo/mojom/media_player.mojom
+@@ -39,6 +39,9 @@
+   // Output volume should be set to |player_volume| * |multiplier|. The range
+   // of |multiplier| is [0, 1], where 1 indicates normal (non-ducked) playback.
+   SetVolumeMultiplier(double multiplier);
++
++  // Crack: Arc-equivalent native DOM volume setter, independent of ducking.
++  SetVolume(double volume);
+ 
+   // Set the player as the persistent video. Persistent video should hide its
+   // controls and go fullscreen.
+@@ -94,6 +97,9 @@
+ 
+   // Notifies that the muted status of the media player has changed.
+   OnMutedStatusChanged(bool muted);
++
++  // Crack: publish actual DOM volume changes, including page-originated changes.
++  OnVolumeChanged(double volume);
+ 
+   // Notifies that the media metadata of the media player has changed, along
+   // with the kind of tracks the media player has, and the type of content.
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -674,6 +674,7 @@
+       const std::optional<gfx::Size>& min_size) override {}
+   void RequestMute(bool mute) override;
+   void SetVolumeMultiplier(double multiplier) override;
++  void SetVolume(double volume) override;
+   void SetPersistentState(bool persistent) override {}
+   void SetPowerExperimentState(bool enabled) override;
+   void SetAudioSinkId(const String&) override;
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -3401,6 +3401,8 @@
+   }
+ 
+   volume_ = vol;
++  for (auto& observer : media_player_observer_remote_set_->Value())
++    observer->OnVolumeChanged(volume_);
+ 
+   ScheduleNamedEvent(event_type_names::kVolumechange);
+ 
+@@ -5332,6 +5334,8 @@
+   media_player_observer_remote_set_->Value().Add(
+       std::move(observer),
+       GetDocument().GetTaskRunner(TaskType::kInternalMedia));
++  for (auto& connected : media_player_observer_remote_set_->Value())
++    connected->OnVolumeChanged(volume_);
+   return observer_receiver;
+ }
+ 
+@@ -5380,6 +5384,10 @@
+ 
+ void HTMLMediaElement::RequestMute(bool mute) {
+   setMuted(mute);
++}
++
++void HTMLMediaElement::SetVolume(double volume) {
++  setVolume(volume);
+ }
+ 
+ void HTMLMediaElement::SetVolumeMultiplier(double multiplier) {
+--- a/content/browser/media/media_web_contents_observer.h
++++ b/content/browser/media/media_web_contents_observer.h
+@@ -166,6 +166,9 @@
+   // Returns whether or not to be able to use the MediaPlayer mojo interface.
+   bool IsMediaPlayerRemoteAvailable(const MediaPlayerId& player_id);
+ 
++  double GetVolumeForCrack() const { return volume_for_crack_; }
++  void SetVolumeForCrack(double volume);
++
+   // Return an already bound mojo Remote for the MediaPlayer mojo interface. It
+   // is an error to call this method if no MediaPlayer with |player_id| exists.
+   mojo::AssociatedRemote<media::mojom::MediaPlayer>& GetMediaPlayerRemote(
+@@ -241,6 +244,7 @@
+     void OnMediaPlaying() override;
+     void OnMediaPaused(bool stream_ended) override;
+     void OnMutedStatusChanged(bool muted) override;
++    void OnVolumeChanged(double volume) override;
+     void OnMediaMetadataChanged(
+         bool has_audio,
+         bool has_video,
+@@ -377,6 +381,7 @@
+   // Map of remote endpoints for the media::mojom::MediaPlayer mojo interface,
+   // indexed by MediaPlayerId.
+   MediaPlayerRemotesMap media_player_remotes_;
++  double volume_for_crack_ = 1.0;
+ };
+ 
+ }  // namespace content
+--- a/content/browser/media/media_web_contents_observer.cc
++++ b/content/browser/media/media_web_contents_observer.cc
+@@ -5,6 +5,7 @@
+ #include "content/browser/media/media_web_contents_observer.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <memory>
+ #include <tuple>
+ 
+@@ -427,6 +428,17 @@
+   media_player_observer_receiver_.set_disconnect_handler(base::BindOnce(
+       &MediaWebContentsObserver::OnMediaPlayerObserverDisconnected,
+       base::Unretained(media_web_contents_observer_), media_player_id_));
++}
++
++void MediaWebContentsObserver::SetVolumeForCrack(double volume) {
++  if (!std::isfinite(volume) || volume < 0 || volume > 1) return;
++  volume_for_crack_ = volume;
++  for (auto& [id, remote] : media_player_remotes_) remote->SetVolume(volume);
++}
++
++void MediaWebContentsObserver::MediaPlayerObserverHostImpl::OnVolumeChanged(double volume) {
++  if (std::isfinite(volume) && volume >= 0 && volume <= 1)
++    media_web_contents_observer_->volume_for_crack_ = volume;
+ }
+ 
+ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+--- a/cef/libcef/browser/devtools/devtools_controller.cc
++++ b/cef/libcef/browser/devtools/devtools_controller.cc
+@@ -10,6 +10,8 @@
+ #include "cef/libcef/browser/thread_util.h"
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
++#include "content/browser/media/media_web_contents_observer.h"
++#include "content/browser/web_contents/web_contents_impl.h"
+ #include <algorithm>
+ #include <cmath>
+ #include "base/strings/utf_string_conversions.h"
+@@ -35,6 +37,7 @@
+   auto* session = content::MediaSession::GetIfExists(contents);
+   result.Set("available", true);
+   result.Set("audible", contents->IsCurrentlyAudible());
++  result.Set("volume", static_cast<content::WebContentsImpl*>(contents)->media_web_contents_observer()->GetVolumeForCrack());
+   result.Set("muted", contents->IsAudioMuted());
+   result.Set("pip", contents->HasPictureInPictureVideo());
+   result.Set("documentPiP", contents->HasPictureInPictureDocument());
+@@ -97,6 +100,13 @@
+   if (*action == "play") session->Resume(Suspend::kUI);
+   else if (*action == "pause") session->Suspend(Suspend::kUI);
+   else if (*action == "stop") session->Stop(Suspend::kUI);
++  else if (*action == "volume") {
++    auto volume = params->FindDouble("volume");
++    if (!volume || !std::isfinite(*volume) || *volume < 0 || *volume > 1) {
++      result.Set("error", "Invalid DOM volume"); return result;
++    }
++    static_cast<content::WebContentsImpl*>(contents)->media_web_contents_observer()->SetVolumeForCrack(*volume);
++  }
+   else if (*action == "next") session->NextTrack();
+   else if (*action == "previous") session->PreviousTrack();
+   else if (*action == "seek" || *action == "scrub" || *action == "skip") {
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.h
+@@ -193,6 +193,7 @@
+       const std::optional<gfx::Size>& min_size) override {}
+   void RequestMute(bool mute) override {}
+   void SetVolumeMultiplier(double multiplier) override;
++  void SetVolume(double volume) override;
+   void SetPersistentState(bool persistent) override {}
+   void SetPowerExperimentState(bool enabled) override {}
+   void SetAudioSinkId(const String&) override {}
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -1260,6 +1260,9 @@
+   }
+ }
+ 
++// Arc AudioContext MediaPlayer::SetVolume is a no-op; it is distinct from ducking.
++void AudioContext::SetVolume(double volume) {}
++
+ void AudioContext::SetVolumeMultiplier(double multiplier) {
+   volume_multiplier_ = multiplier;
+ }

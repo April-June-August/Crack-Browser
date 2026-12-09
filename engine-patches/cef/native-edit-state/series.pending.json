@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "native-edit-state.patch",
+  "patch_sha256": "9593f12e723741698322c8d58a25e6b7092464de3fdf4e119b90418a58796483",
+  "files": [
+    {
+      "path": "cef/libcef/renderer/frame_impl.h",
+      "before": "a5be272e6a689a715d25f583d0541e8cafe98cdf71a27fba6e59a44c88815754",
+      "after": "7b37588597270d1029eacdcc5779dd198e611479514c39f0118bda23ceb1c5e4"
+    },
+    {
+      "path": "cef/libcef/renderer/frame_impl.cc",
+      "before": "6ee15978b854f94b68601e95fe876d6ee11008d79c06fcd30c526c015f59f60f",
+      "after": "72db5c3907243168181e8afe390cd64bde9daccf000b882a0e2b54249944935d"
+    }
+  ]
+}

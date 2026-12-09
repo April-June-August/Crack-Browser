@@ -1,0 +1,185 @@
+diff --git a/cef/libcef/browser/browser_contents_delegate.h b/cef/libcef/browser/browser_contents_delegate.h
+--- a/cef/libcef/browser/browser_contents_delegate.h
++++ b/cef/libcef/browser/browser_contents_delegate.h
+@@ -91,6 +91,11 @@ class CefBrowserContentsDelegate : public content::WebContentsDelegate,
+   bool SetContentsBoundsEx(content::WebContents* source,
+                            const gfx::Rect& bounds);
+ 
++  // Reports a keyboard event the page consumed to the embedder handler set
++  // with cef_crack_key_event_ack_set_handler_v1. Runs after the input
++  // acknowledgement that carried it has returned.
++  void CrackKeyboardEventConsumed(const input::NativeWebKeyboardEvent& event);
++
+   // WebContentsDelegate methods:
+   void LoadingStateChanged(content::WebContents* source,
+                            bool should_show_loading_ui) override;
+diff --git a/cef/libcef/browser/browser_contents_delegate.cc b/cef/libcef/browser/browser_contents_delegate.cc
+--- a/cef/libcef/browser/browser_contents_delegate.cc
++++ b/cef/libcef/browser/browser_contents_delegate.cc
+@@ -4,12 +4,17 @@
+ 
+ #include "cef/libcef/browser/browser_contents_delegate.h"
+ 
++#include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/single_thread_task_runner.h"
++#include "cef/include/internal/cef_export.h"
+ #include "cef/libcef/browser/browser_event_util.h"
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/browser_info_manager.h"
+ #include "cef/libcef/browser/browser_platform_delegate.h"
+ #include "cef/libcef/browser/native/cursor_util.h"
++#include "cef/libcef/browser/thread_util.h"
+ #include "cef/libcef/common/api_version_util.h"
+ #include "cef/libcef/common/frame_util.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+@@ -30,6 +35,7 @@
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
+ #include "third_party/blink/public/mojom/input/focus_type.mojom.h"
++#include "third_party/blink/public/mojom/input/input_event_result.mojom.h"
+ #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
+ #include "third_party/blink/public/mojom/widget/platform_widget.mojom-test-utils.h"
+ 
+@@ -41,18 +47,32 @@ using content::KeyboardEventProcessingResult;
+ 
+ namespace {
+ 
++// Embedder handler for keyboard events the page consumed
++// (engine-patches/cef/key-event-ack). UI thread only.
++using CrackKeyEventAckHandlerV1 = void (*)(int browser_id,
++                                           void* ns_event,
++                                           int event_type,
++                                           bool focus_on_editable_field,
++                                           void* context);
++CrackKeyEventAckHandlerV1 g_crack_key_event_ack_handler = nullptr;
++void* g_crack_key_event_ack_context = nullptr;
++
+ class CefWidgetHostInterceptor
+     : public blink::mojom::WidgetHostInterceptorForTesting,
+-      public content::RenderWidgetHostObserver {
++      public content::RenderWidgetHostObserver,
++      public content::RenderWidgetHost::InputEventObserver {
+  public:
+   CefWidgetHostInterceptor(CefRefPtr<CefBrowser> browser,
+-                           content::RenderWidgetHost* render_widget_host)
++                           content::RenderWidgetHost* render_widget_host,
++                           base::WeakPtr<content::WebContents> source_contents)
+       : browser_(browser),
++        source_contents_(std::move(source_contents)),
+         render_widget_host_(render_widget_host),
+         impl_(static_cast<content::RenderWidgetHostImpl*>(render_widget_host)
+                   ->widget_host_receiver_for_testing()
+                   .SwapImplForTesting(this)) {
+     render_widget_host_->AddObserver(this);
++    render_widget_host_->AddInputEventObserver(this);
+   }
+ 
+   CefWidgetHostInterceptor(const CefWidgetHostInterceptor&) = delete;
+@@ -70,17 +90,55 @@ class CefWidgetHostInterceptor
+     GetForwardingInterface()->SetCursor(cursor);
+   }
+ 
++  // RenderWidgetHost::InputEventObserver method:
++  void OnInputEventAck(const content::RenderWidgetHost& host,
++                       blink::mojom::InputEventResultSource source,
++                       blink::mojom::InputEventResultState state,
++                       const blink::WebInputEvent& event) override {
++    // Only keyboard events the page consumed, and not input injected by a
++    // debugger, as Arc's engine reports them.
++    if (!g_crack_key_event_ack_handler ||
++        state != blink::mojom::InputEventResultState::kConsumed ||
++        !blink::WebInputEvent::IsKeyboardEventType(event.GetType()) ||
++        (event.GetModifiers() & blink::WebInputEvent::kFromDebugger)) {
++      return;
++    }
++    // Keyboard acknowledgements come from RenderWidgetHostImpl::
++    // OnKeyboardEventAck, which passes the NativeWebKeyboardEvent; its copy
++    // keeps the native event alive. The host is used again after observers
++    // return, so the embedder runs later: a command it runs may close the
++    // browser and destroy this host.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&CefWidgetHostInterceptor::DeliverConsumedKeyboardEvent,
++                       weak_factory_.GetWeakPtr(),
++                       static_cast<const input::NativeWebKeyboardEvent&>(event)));
++  }
++
+   // RenderWidgetHostObserver method:
+   void RenderWidgetHostDestroyed(
+       content::RenderWidgetHost* widget_host) override {
++    widget_host->RemoveInputEventObserver(this);
+     widget_host->RemoveObserver(this);
+     delete this;
+   }
+ 
+  private:
++  void DeliverConsumedKeyboardEvent(input::NativeWebKeyboardEvent event) {
++    auto browser = CefBrowserHostBase::FromBrowser(browser_);
++    if (!browser || !browser->IsValid() || !source_contents_ ||
++        browser->GetWebContents() != source_contents_.get()) {
++      return;
++    }
++    browser->contents_delegate()->CrackKeyboardEventConsumed(event);
++    // The embedder may have destroyed this interceptor; no member access.
++  }
++
+   CefRefPtr<CefBrowser> const browser_;
++  const base::WeakPtr<content::WebContents> source_contents_;
+   const raw_ptr<content::RenderWidgetHost> render_widget_host_;
+   const raw_ptr<blink::mojom::WidgetHost> impl_;
++  base::WeakPtrFactory<CefWidgetHostInterceptor> weak_factory_{this};
+ };
+ 
+ }  // namespace
+@@ -290,6 +348,20 @@ CefBrowserContentsDelegate::PreHandleKeyboardEvent(
+   return KeyboardEventProcessingResult::NOT_HANDLED;
+ }
+ 
++void CefBrowserContentsDelegate::CrackKeyboardEventConsumed(
++    const input::NativeWebKeyboardEvent& event) {
++  auto handler = g_crack_key_event_ack_handler;
++  auto delegate = platform_delegate();
++  CefKeyEvent cef_event;
++  if (!handler || !delegate || !web_contents() ||
++      !GetCefKeyEvent(event, cef_event)) {
++    return;
++  }
++  handler(browser()->GetIdentifier(),
++          static_cast<void*>(delegate->GetEventHandle(event)), cef_event.type,
++          focus_on_editable_field_, g_crack_key_event_ack_context);
++}
++
+ bool CefBrowserContentsDelegate::HandleKeyboardEvent(
+     content::WebContents* source,
+     const input::NativeWebKeyboardEvent& event) {
+@@ -392,7 +464,8 @@ void CefBrowserContentsDelegate::RenderFrameDeleted(
+ 
+ void CefBrowserContentsDelegate::RenderWidgetCreated(
+     content::RenderWidgetHost* render_widget_host) {
+-  new CefWidgetHostInterceptor(browser(), render_widget_host);
++  new CefWidgetHostInterceptor(browser(), render_widget_host,
++                               web_contents()->GetWeakPtr());
+ }
+ 
+ void CefBrowserContentsDelegate::RenderViewReady() {
+@@ -855,3 +928,18 @@ void CefBrowserContentsDelegate::OnStateChanged(State state_changed) {
+     observer.OnStateChanged(state_changed);
+   }
+ }
++
++// Installs the handler for keyboard events pages consumed: `handler` gets the
++// browser identifier, the NSEvent (valid only during the call), the
++// cef_key_event_type_t and whether an editable field has focus. A null
++// handler stops reporting. UI thread only; returns false elsewhere.
++extern "C" CEF_EXPORT bool cef_crack_key_event_ack_set_handler_v1(
++    CrackKeyEventAckHandlerV1 handler,
++    void* context) {
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    return false;
++  }
++  g_crack_key_event_ack_handler = handler;
++  g_crack_key_event_ack_context = handler ? context : nullptr;
++  return true;
++}

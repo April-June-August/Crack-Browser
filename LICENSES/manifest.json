@@ -1,0 +1,68 @@
+{
+  "components": [
+    {
+      "name": "Crack",
+      "url": "https://github.com/April-June-August/Crack-Browser",
+      "license": "MIT",
+      "usage": "This application. Based on Cra by Victor Kildahl (https://github.com/VictorKildahl/cra).",
+      "file": "../LICENSE"
+    },
+    {
+      "name": "Chromium",
+      "url": "https://www.chromium.org",
+      "license": "BSD-3-Clause",
+      "usage": "Web engine. The patches in engine-patches/ apply to Chromium and CEF sources.",
+      "file": "Chromium-BSD-3-Clause.txt"
+    },
+    {
+      "name": "Chromium third-party components",
+      "url": "https://www.chromium.org",
+      "license": "Various",
+      "usage": "Open-source components included in the Chromium engine, as listed by CEF's CREDITS.html.",
+      "file": "Chromium-CREDITS.html",
+      "optional": true
+    },
+    {
+      "name": "Chromium Embedded Framework (CEF)",
+      "url": "https://bitbucket.org/chromiumembedded/cef",
+      "license": "BSD-3-Clause",
+      "usage": "Embedding layer between Crack and Chromium.",
+      "file": "CEF-BSD-3-Clause.txt"
+    },
+    {
+      "name": "lottie-ios",
+      "url": "https://github.com/airbnb/lottie-ios",
+      "license": "Apache-2.0",
+      "usage": "Spatial interpolation math adapted in Sources/Crack/UI/Library/ManageSpaces/ManagedSpaceRailGlyph.swift.",
+      "file": "lottie-ios-Apache-2.0.txt"
+    },
+    {
+      "name": "Public Suffix List",
+      "url": "https://publicsuffix.org",
+      "license": "MPL-2.0",
+      "usage": "resources/link-navigation/public_suffix_list.dat.",
+      "file": "PublicSuffixList-MPL-2.0.txt"
+    },
+    {
+      "name": "Inconsolata",
+      "url": "https://github.com/cyrealtype/Inconsolata",
+      "license": "OFL-1.1",
+      "usage": "resources/CrackAssets/Fonts/Inconsolata-Medium.ttf.",
+      "file": "Inconsolata-OFL-1.1.txt"
+    },
+    {
+      "name": "Ionicons",
+      "url": "https://github.com/ionic-team/ionicons",
+      "license": "MIT",
+      "usage": "resources/CrackAssets/Fonts/ionicons.ttf, a Fontello build of Ionicons glyphs.",
+      "file": "Ionicons-MIT.txt"
+    },
+    {
+      "name": "gemoji",
+      "url": "https://github.com/github/gemoji",
+      "license": "MIT",
+      "usage": "resources/CrackAssets/emojis.json, emoji data in gemoji's format.",
+      "file": "gemoji-MIT.txt"
+    }
+  ]
+}

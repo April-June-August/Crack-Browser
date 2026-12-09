@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "pip-size-limits.patch",
+  "patch_sha256": "04a5c73e00d2fabb0b3ac3eba1ca482ee42943a8e7cd90a83c705f4f7bf00c83",
+  "files": [
+    {
+      "path": "chrome/browser/ui/views/overlay/video_overlay_window_views.cc",
+      "before": "c8a90a0c2456985afa435daa7695c3efde369818d915b3f73615dd719db5e8c8",
+      "after": "84175acfca31163b560a83dcd605dc16b4ec7804c6c78bbedef2fb776ad54c90"
+    }
+  ]
+}

@@ -1,0 +1,153 @@
+diff --git a/cef/libcef/browser/chrome/chrome_browser_web_contents_delegate.cc b/cef/libcef/browser/chrome/chrome_browser_web_contents_delegate.cc
+--- a/cef/libcef/browser/chrome/chrome_browser_web_contents_delegate.cc
++++ b/cef/libcef/browser/chrome/chrome_browser_web_contents_delegate.cc
+@@ -4,21 +4,32 @@
+ 
+ #include "cef/libcef/browser/chrome/chrome_browser_web_contents_delegate.h"
+ 
++#include <map>
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "base/check.h"
++#include "base/functional/bind.h"
+ #include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "cef/libcef/browser/browser_contents_delegate.h"
++#include "cef/libcef/browser/browser_info.h"
+ #include "cef/libcef/browser/chrome/browser_delegate.h"
+ #include "cef/libcef/browser/chrome/chrome_browser_host_impl.h"
+ #include "cef/libcef/browser/hang_monitor.h"
+ #include "cef/libcef/browser/media_access_query.h"
++#include "cef/libcef/browser/thread_util.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params_utils.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/find_in_page/find_tab_helper.h"
+ #include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/keyboard_event_processing_result.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/page_navigator.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+@@ -49,6 +60,52 @@
+   return nullptr;
+ }
+ 
++// Crack: a request that opens new contents can carry a body and headers that
++// only its OpenURLParams hold: Search Image with Google posts the image, and a
++// form can be submitted into a new tab or window. CefRequestHandler's
++// OnOpenURLFromTab receives the URL alone. While that callback runs, the
++// client may take the complete request (cef_crack_open_url_request_take_v1)
++// and load it later into a browser of its own
++// (cef_crack_open_url_request_load_v1), as Chrome loads it into the tab it
++// creates for the request. Arc keeps the body the same way, whichever place it
++// gives the new contents.
++const content::OpenURLParams* g_open_url_params = nullptr;
++int g_last_open_url_request_id = 0;
++
++std::map<int, content::OpenURLParams>& TakenOpenURLRequests() {
++  static base::NoDestructor<std::map<int, content::OpenURLParams>> requests;
++  return *requests;
++}
++
++// Crack: the first navigation Chrome's Navigate() gives the tab it creates for
++// such a request: NavigateParams filled from the OpenURLParams, then the
++// LoadURLParams made from those, which keep the body, the headers, the
++// initiator and the user gesture. It runs in the browser's own main frame.
++// Like CefBrowserHostBase::LoadMainFrameURL, it waits while CEF holds
++// navigations back, as it does during OnAfterCreated.
++void LoadOpenURLRequest(CefRefPtr<CefBrowserHostBase> browser,
++                        content::OpenURLParams params) {
++  CEF_REQUIRE_UIT();
++  content::WebContents* contents =
++      browser->IsValid() ? browser->GetWebContents() : nullptr;
++  if (!contents || contents->IsBeingDestroyed()) {
++    return;
++  }
++  if (browser->browser_info()->IsNavigationLocked(
++          base::BindOnce(&LoadOpenURLRequest, browser, params))) {
++    return;
++  }
++  NavigateParams navigate_params(
++      Profile::FromBrowserContext(contents->GetBrowserContext()), params.url,
++      params.transition);
++  navigate_params.FillNavigateParamsFromOpenURLParams(params);
++  navigate_params.disposition = WindowOpenDisposition::CURRENT_TAB;
++  navigate_params.source_contents = contents;
++  navigate_params.frame_tree_node_id = content::FrameTreeNodeId();
++  contents->GetController().LoadURLWithParams(
++      LoadURLParamsFromNavigateParams(contents, &navigate_params));
++}
++
+ }  // namespace
+ 
+ namespace cef {
+@@ -170,6 +227,9 @@
+                    << params.url.spec();
+     } else if (auto delegate =
+                    GetContentsDelegate(browser_.get(), cef_source)) {
++      // Crack: the client may take this request while it decides.
++      const base::AutoReset<const content::OpenURLParams*> deciding(
++          &g_open_url_params, &params);
+       if (!delegate->OpenURLFromTabEx(cef_source, params,
+                                       navigation_handle_callback)) {
+         return nullptr;
+@@ -404,4 +464,53 @@
+   }
+   BrowserWebContentsDelegate::RequestMediaAccessPermission(
+       web_contents, request, std::move(callback));
++}
++
++// Crack: called from CefRequestHandler::OnOpenURLFromTab. Keeps a copy of the
++// request being decided when it carries a body, and returns its identifier
++// for cef_crack_open_url_request_load_v1 or _discard_v1. Returns 0, and keeps
++// nothing, outside that callback or for a request without a body.
++extern "C" CEF_EXPORT int cef_crack_open_url_request_take_v1() {
++  CEF_REQUIRE_UIT_RETURN(0);
++  if (!g_open_url_params || !g_open_url_params->post_data) {
++    return 0;
++  }
++  const int request_id = ++g_last_open_url_request_id;
++  TakenOpenURLRequests().emplace(request_id, *g_open_url_params);
++  return request_id;
++}
++
++// Crack: loads a taken request into the main frame of the browser
++// |browser_id|, as that browser's next navigation, and forgets it. Returns
++// false, and loads nothing, when the request or the browser is unknown, or
++// when the browser does not share the profile of the page that made the
++// request.
++extern "C" CEF_EXPORT bool cef_crack_open_url_request_load_v1(int request_id,
++                                                                int browser_id) {
++  CEF_REQUIRE_UIT_RETURN(false);
++  auto& requests = TakenOpenURLRequests();
++  auto it = requests.find(request_id);
++  if (it == requests.end()) {
++    return false;
++  }
++  content::OpenURLParams params = std::move(it->second);
++  requests.erase(it);
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  content::WebContents* contents =
++      browser && browser->IsValid() ? browser->GetWebContents() : nullptr;
++  if (!contents || contents->IsBeingDestroyed() ||
++      (params.source_site_instance &&
++       params.source_site_instance->GetBrowserContext() !=
++           contents->GetBrowserContext())) {
++    return false;
++  }
++  LoadOpenURLRequest(browser, std::move(params));
++  return true;
+ }
++
++// Crack: forgets a taken request that will not be loaded.
++extern "C" CEF_EXPORT void cef_crack_open_url_request_discard_v1(
++    int request_id) {
++  CEF_REQUIRE_UIT_RETURN_VOID();
++  TakenOpenURLRequests().erase(request_id);
++}

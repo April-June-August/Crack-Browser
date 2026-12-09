@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "cef_version": "156.0.34+g69a489b+chromium-156.0.8078.129",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "architecture": "macosarm64",
+  "series": [
+    {
+      "path": "crack-native-media.patch",
+      "root": "cef",
+      "sha256": "99c4fc3687c7c611d6c1c98ea100cd720cfb9f1375912f02ace7bd2721ab962a",
+      "files": [
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-pip-controls.patch",
+      "root": "cef",
+      "sha256": "bb380c258b78eef1edbe8ef65c1080d3f73f273650fe373c9a71561aa5a0f207",
+      "files": [
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-dom-volume.patch",
+      "root": "chromium",
+      "sha256": "a90b03cfa6b11b096c43c4dd62edbf243453a5f0844aaf60b974cd143b7423ea",
+      "files": [
+        "media/mojo/mojom/media_player.mojom",
+        "third_party/blink/renderer/core/html/media/html_media_element.h",
+        "third_party/blink/renderer/core/html/media/html_media_element.cc",
+        "content/browser/media/media_web_contents_observer.h",
+        "content/browser/media/media_web_contents_observer.cc",
+        "cef/libcef/browser/devtools/devtools_controller.cc",
+        "third_party/blink/renderer/modules/webaudio/audio_context.h",
+        "third_party/blink/renderer/modules/webaudio/audio_context.cc"
+      ]
+    },
+    {
+      "path": "crack-native-pip-permission-features.patch",
+      "root": "chromium",
+      "sha256": "26e88ce7791a77d87a5664c96810e3d136a2ab38e9da3afe1e08c67e1e6205ac",
+      "files": [
+        "chrome/browser/ui/views/overlay/video_overlay_window_views.h",
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-pip-source-geometry.patch",
+      "root": "chromium",
+      "sha256": "8a994c3a38fc020c5e360996aa5cd16e7d741badfdabdb69a396401612963632",
+      "files": [
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-volume-observer-order.patch",
+      "root": "chromium",
+      "sha256": "b6f3a0b44d66725d0aff48b0b6993e02be904ad4b0b530bc3b1ebed16ce61af5",
+      "files": [
+        "third_party/blink/renderer/core/html/media/html_media_element.cc"
+      ]
+    },
+    {
+      "path": "crack-native-pip-final-features.patch",
+      "root": "chromium",
+      "sha256": "375433579577c54316db664d0b18f45f0c053729fc724ef512ef8970965842b2",
+      "files": [
+        "chrome/browser/ui/views/overlay/video_overlay_window_views.h",
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-pip-visual-host.patch",
+      "root": "chromium",
+      "sha256": "ed972c0e2a98c6cf74a70ac1d655fa9a7db2e56050439eb12dda675dff1134a3",
+      "files": [
+        "chrome/browser/ui/views/overlay/video_overlay_window_views.h",
+        "chrome/browser/ui/views/overlay/video_overlay_window_views.cc",
+        "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h",
+        "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc",
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-site-data.patch",
+      "root": "cef",
+      "sha256": "0d4e26bc5b88cf5f95c6c60669fa546f6da5b290ae9d41212de94acb03979076",
+      "files": [
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-private-transport.patch",
+      "root": "cef",
+      "sha256": "7a855432bada9ff5aaf6487239359ac11b49d4e8a1fce544f5bbf9aedfd0767a",
+      "files": [
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-viewport-snapshot.patch",
+      "root": "cef",
+      "sha256": "d9d404fe40a86034d4b9d5031e95f0bfdff77daf1864338412dd9b098b7db884",
+      "files": [
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-transient-protocol.patch",
+      "root": "cef",
+      "sha256": "1d1946935226045fcf07f82e0eca49a98b2203fc4b04020478901d9f0f8a06ec",
+      "files": [
+        "cef/libcef/browser/devtools/devtools_controller.cc"
+      ]
+    },
+    {
+      "path": "crack-native-web-contents-clone.patch",
+      "root": "cef",
+      "sha256": "67c3406d9048b96d7ef6fb93903da53bf1874a8ced6f55e4e6e844548df2f5ed",
+      "files": [
+        "cef/libcef/browser/chrome/chrome_browser_host_impl.cc",
+        "cef/libcef/browser/devtools/devtools_controller.cc",
+        "cef/libcef/browser/views/browser_view_impl.cc"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "cef/libcef/browser/devtools/devtools_controller.cc",
+      "base_sha256": "26f6c6d6e1fb2a1d460f67f775cf422b48a418f6edd3898a45ce4bd2963a428f",
+      "final_sha256": "8cfc66b7944b44aed31da077e1010f2b6f26459303a796c814eb711a505462b5"
+    },
+    {
+      "path": "chrome/browser/ui/views/overlay/video_overlay_window_views.cc",
+      "base_sha256": "a33dfde44770c24aa7c41a6e59a1fdc6e90b11b59ef0967d331ad496fd2e107b",
+      "final_sha256": "c8a90a0c2456985afa435daa7695c3efde369818d915b3f73615dd719db5e8c8"
+    },
+    {
+      "path": "chrome/browser/ui/views/overlay/video_overlay_window_views.h",
+      "base_sha256": "ba49e1b9b9c063b968b55b6ba6050a519d421e88e5476fd22beb943877c42d6c",
+      "final_sha256": "c34ce6d7cd501884f52193272aeb8ee1333dc8a48403ea3297e2eb10b68db5a4"
+    },
+    {
+      "path": "content/browser/media/media_web_contents_observer.cc",
+      "base_sha256": "28ec2033b17901278ecd73f5a09ac8f1956ab49eeec1582f716ec085d01196b8",
+      "final_sha256": "2a8add9d42f8798dab0d11e72514780e8162940162cfb8b171d09a7d6a794c78"
+    },
+    {
+      "path": "content/browser/media/media_web_contents_observer.h",
+      "base_sha256": "45d5177521fd4a581f435d9f10d80a3641d7a28606568e4d02b289ca42b0e76c",
+      "final_sha256": "406f8782072485997bd2c8be41b55290a3365d73427308998085c3a542fe6fdf"
+    },
+    {
+      "path": "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc",
+      "base_sha256": "91d99adf50979b9b0ff840b9d97b470867d9bf3c16d791719c26b0e2c5f8ac85",
+      "final_sha256": "41b37afe46c5b6c36ddb388b16bff5431dad18715c39305572c27b8a4e5e8d70"
+    },
+    {
+      "path": "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h",
+      "base_sha256": "d17766d1dcc09d6ef6fc9ce51a83598d41386f334097de8a3b31df83baa1c253",
+      "final_sha256": "dc1cb3008e260510528bf4ec01ceeffb14bd4671d0307d292f00d0484b351729"
+    },
+    {
+      "path": "media/mojo/mojom/media_player.mojom",
+      "base_sha256": "31627f3cbc7dec555e55298ef9d505a7238437277f590cee8262c4fd3fe0cc57",
+      "final_sha256": "4f16fedd72c2bc9a04dda14bd62d6b751573b261419dbd8ee369e1b8ab8b4b46"
+    },
+    {
+      "path": "third_party/blink/renderer/core/html/media/html_media_element.cc",
+      "base_sha256": "cbe10ab50ec054bd72cd04df8dfcdb84d11ae88a6ffcc073c0555c3010429bc0",
+      "final_sha256": "5005a75fbad7b9dcc1cf2d87bec72ba4bf5315f5ff001f08cc9b66f451b0559a"
+    },
+    {
+      "path": "third_party/blink/renderer/core/html/media/html_media_element.h",
+      "base_sha256": "6c6fe284d5cb150545f9d649227d86c96b201138c226e3bcdb0173a2c07c0a34",
+      "final_sha256": "dd502e6e7fd5592d30f8e1dcb7b5a2f831762fb0b1fb4332d1c71c7d82264735"
+    },
+    {
+      "path": "third_party/blink/renderer/modules/webaudio/audio_context.cc",
+      "base_sha256": "980f46243fb40b306fb49ef18408716ad65723b6adf39ed801c0f30d0c266ad3",
+      "final_sha256": "cdb0e9ac427b2adb0b6e8867b63516dc82b25db8e2106134284768269ae27706"
+    },
+    {
+      "path": "third_party/blink/renderer/modules/webaudio/audio_context.h",
+      "base_sha256": "479cb55d41e1c12f3ed41fa2cbeaadead9d28e90f2ad213f9d3404f20090a044",
+      "final_sha256": "93f5652b56b27a92e3fac83d7a9bfc0c3e177b75da0c2572273bf97597567f4d"
+    },
+    {
+      "path": "cef/libcef/browser/chrome/chrome_browser_host_impl.cc",
+      "base_sha256": "1cbbff30d85f59a345498444e20f4e6836d6388f700dc4ddcf3003fc00d50612",
+      "final_sha256": "acfb888802a9f8fe368f62def4a65764fd219475754e0778d203c9b38244e31d"
+    },
+    {
+      "path": "cef/libcef/browser/views/browser_view_impl.cc",
+      "base_sha256": "57345b7bc63027581fd4bfc11b65b4ad7b41a421b1f8d515934436c1199b27cc",
+      "final_sha256": "3a2b3b284f6806141fb72aefdf5510f264aeba144bc0c6adcf632c953745320f"
+    }
+  ]
+}

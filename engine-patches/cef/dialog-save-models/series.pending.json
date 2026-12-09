@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "status": "inactive-unbuilt",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "requires_active_patch_key": "0135e763f67056ef5feb330a2f84caf33b991fee42d2a25bb5aabf375bf2a701",
+  "requires_predecessor_manifest_sha256": "3c7eb4fc85f935b078df16e536ab223a0ac2de3049c59dae73db06dcb05d460e",
+  "requires_predecessor_patch_sha256": "06d548feace3959d9e42cb04fc29451d892e97b74af29a7892eb4339a0b50fa5",
+  "patch": "crack-native-save-models.patch",
+  "patch_sha256": "e16573654e1e92c00a4dc942de4814b43668abe7d1b5cb1acf051c1e02382bd2",
+  "files": [
+    {
+      "path": "cef/libcef/browser/devtools/devtools_controller.cc",
+      "base_sha256": "b522261a046ea4e4cde4da258670754af16052fb46c06cb70e9d282fdc21cd59",
+      "final_sha256": "c2e6a846c87e37ebdb4cd046ce8b2567bb48f485cde46d685daa64b615869401"
+    },
+    {
+      "path": "chrome/browser/ui/BUILD.gn",
+      "base_sha256": "b36e7fd6e1e0ff72cf725531f1c6e148f7bf091895172e5641064e3d86b3a628",
+      "final_sha256": "38f279aa7db569a6a30d621e9bd49bcc9ef11e0e3a4f33c746bc0bc650d4854c"
+    },
+    {
+      "path": "chrome/browser/ui/autofill/BUILD.gn",
+      "base_sha256": "06e75ba512c744b5c0fa42a9a3976e55b9f8b13ef5472b8ebf1294ecd0cac96a",
+      "final_sha256": "2a31d8f32064c06dc7415a8114a2244d10df6f94d78debad0bc8ba50948b1618"
+    },
+    {
+      "path": "chrome/browser/ui/autofill/chrome_autofill_client.cc",
+      "base_sha256": "d960101a1dfda9cfa9610af008dad6230e724d57f3fd344ae9247d2df202da87",
+      "final_sha256": "6abcc6990ea8c27748fe46620be4845b865aeb90d9628072612a2e6bea3e7d1d"
+    },
+    {
+      "path": "chrome/browser/ui/autofill/chrome_autofill_client.h",
+      "base_sha256": "85a332759858d42fb5a46d7e8b754cd395a9e46b8ebe30643a5899e42aab934e",
+      "final_sha256": "34cd68e9411db9e6b3384d8f020e5b6c1268cab9aa7798c7b927c4f9114a7ae5"
+    },
+    {
+      "path": "chrome/browser/ui/autofill/payments/BUILD.gn",
+      "base_sha256": "41e2c2df3bcad8cc5dcf8aa564881356c7eaac4571c404df98eca4e1251ef6d7",
+      "final_sha256": "c2c307042e783a9a4f17d2a0ab7f912bd2f3850bc2c4c429637c736d6988e3a4"
+    },
+    {
+      "path": "chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc",
+      "base_sha256": "4df242d074a2f3f2b61e4e28495897e97895fd98545dc1a1585cf38c8a58ce8b",
+      "final_sha256": "59b1ef86c3b9afd71dc66e12ee0a5f620541d70d421bfc3027c842038641b185"
+    },
+    {
+      "path": "chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h",
+      "base_sha256": "5a7afef360701be6971802f523238099d112da4b1fc2223c43c48ec0a12cf619",
+      "final_sha256": "aa7d409ad2ca6890258504b607d499a20877b9693b9d32cf03c7ef0d99cc5639"
+    },
+    {
+      "path": "chrome/browser/ui/crack_native_dialog_bridge.cc",
+      "base_sha256": "3cfb5addb041775b47af8fbb5e17efe52df3c9c1ae115c447a578d7f49dfab47",
+      "final_sha256": "5a3b157b2951b1e9076703e273c21079063b45613f68dba29a36557a63672baa"
+    },
+    {
+      "path": "chrome/browser/ui/crack_native_dialog_bridge.h",
+      "base_sha256": "734603fd63431ab6e6e3d941f5722298a6c88643b4dbce13debeb6db4cfd349b",
+      "final_sha256": "c81a412d29ecce69879a9dd3a0e9b6d7fd536471ba9d56f615abe664e4e49610"
+    },
+    {
+      "path": "chrome/browser/ui/crack_native_dialog_owner.cc",
+      "base_sha256": null,
+      "final_sha256": "52ddf0af816b945f5d262a6d97203e1030649d2f1b6fa1e710581038693c7645"
+    },
+    {
+      "path": "chrome/browser/ui/crack_native_dialog_owner.h",
+      "base_sha256": null,
+      "final_sha256": "28a97908973ea679f74413653626a7eaac08a0f7a0c311fbcf0fdd1e607f8f07"
+    },
+    {
+      "path": "chrome/browser/ui/passwords/BUILD.gn",
+      "base_sha256": "e9d218698a7f5893696f61a2eded2b319fb790a2cae3e6cc22bfdb44a0ff6115",
+      "final_sha256": "305ebbd6d0495a62857b7f1332c0890ebf0f29b7a47bf9ebea0fcef8182ec3aa"
+    },
+    {
+      "path": "chrome/browser/ui/passwords/manage_passwords_ui_controller.cc",
+      "base_sha256": "9e13d6eebf0c6ed9487591c22ee526a8bb4ee7b015610b9c9e9a8b8df94ac5e7",
+      "final_sha256": "79816806a141345f4e9b523a4a18681510b6155c1ebdb7d1d0f5489ce851f527"
+    },
+    {
+      "path": "chrome/browser/ui/passwords/manage_passwords_ui_controller.h",
+      "base_sha256": "09174199e4230ca0480ffa9b660a8c6cdc444fbbd708bc5da05d82ba956b2e0b",
+      "final_sha256": "b5dafbb17e4d65f8fdbcbd1f98efe08adb98f238fe1292672f9da231d3d5745d"
+    },
+    {
+      "path": "components/autofill/core/browser/payments/credit_card_save_manager.cc",
+      "base_sha256": "263effbf0467df53486fcdee027e5f3c79d8acd3253271e329de7c5390f8dd77",
+      "final_sha256": "60190ffce2a0defc8852a6ae09f73be477c0ac57ed7c99bd9fb57f520ede1ac5"
+    },
+    {
+      "path": "components/autofill/core/browser/payments/credit_card_save_manager.h",
+      "base_sha256": "8d85a266c6317dc45c8377f24163a3662a357fc4dbc19bb46b657b64eaa850f4",
+      "final_sha256": "f3b57d095011c38c5de5dcc4aeff9b4a6e68eb0763a7a97e5ff2c9643de136c5"
+    }
+  ]
+}
