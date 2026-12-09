@@ -35,11 +35,13 @@
 
 Everything lives in one column on the left. **Favorites** sit at the top and are
 shared by every Space that uses the same Profile. Below them, each **Space** keeps
-its own pinned tabs, folders and Today tabs, with its own colours.
+its own pinned tabs, folders and Today tabs, with its own colours. The video shows
+switching between the Studio, Research and Weekend Spaces from the icons at the
+bottom of the sidebar and with Control-1, then hiding the sidebar with Command-S
+and bringing it back as a floating panel from the window edge.
 
-<p align="center">
-  <img src="tour/media/sidebar.webp" alt="Switching between the Studio, Research and Weekend Spaces from the icons at the bottom of the sidebar and with Control-1, then hiding the sidebar with Command-S and bringing it back as a floating panel from the window edge">
-</p>
+<!-- demo: sidebar -->
+<video src="https://github.com/user-attachments/assets/386b0aa8-75c8-415e-9091-9e11ca588904" controls></video>
 
 - Switch Spaces from the icons at the bottom of the sidebar, or jump with
   <kbd>⌃</kbd> <kbd>1</kbd> … <kbd>9</kbd>. <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> / <kbd>→</kbd> steps through them.
@@ -50,11 +52,12 @@ its own pinned tabs, folders and Today tabs, with its own colours.
 
 ## Folders
 
-Drag tabs into a folder, nest folders, and collapse what you are not using.
+Drag tabs into a folder, nest folders, and collapse what you are not using. The
+video shows dragging Icon Set and Grid Systems from Today into the Inspiration
+folder, collapsing the folder, and opening the Q4 Launch folder.
 
-<p align="center">
-  <img src="tour/media/folders.webp" alt="Dragging Icon Set and Grid Systems from Today into the Inspiration folder, collapsing the folder, and opening the Q4 Launch folder">
-</p>
+<!-- demo: folders -->
+<video src="https://github.com/user-attachments/assets/f65f16b5-1900-4ad8-b21e-1f11c9d5e5a9" controls></video>
 
 - A collapsed folder still shows the tab you are on, so you never lose your place.
 - Right-click a folder for **New Nested Folder…**.
@@ -62,11 +65,13 @@ Drag tabs into a folder, nest folders, and collapse what you are not using.
 ## Split View
 
 Drag a tab from the sidebar onto the page to put the two side by side. Drop
-another one on the window edge for a third pane, up to four.
+another one on the window edge for a third pane, up to four. The video shows
+dragging Palette Generator from the sidebar onto the right half of the page to
+split it with the article, then dragging Icon Set to the window edge for a third
+pane.
 
-<p align="center">
-  <img src="tour/media/split.webp" alt="Dragging Palette Generator from the sidebar onto the right half of the page to split it with the article, then dragging Icon Set to the window edge for a third pane">
-</p>
+<!-- demo: split -->
+<video src="https://github.com/user-attachments/assets/c5e02951-ba0c-4acc-9504-27446a74388a" controls></video>
 
 - The sidebar shows a split as one row, so it moves as one.
 - <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>=</kbd> adds a pane, <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>-</kbd> closes the focused one.
@@ -75,11 +80,12 @@ another one on the window edge for a third pane, up to four.
 ## Library
 
 <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>L</kbd> opens the Library inside the window. The
-page slides aside without changing its size.
+page slides aside without changing its size. The video shows opening the Library
+with Shift-Command-L, showing every Space side by side, then Archived Spaces,
+Boosts and Archived Tabs, and closing it again.
 
-<p align="center">
-  <img src="tour/media/library.webp" alt="Opening the Library with Shift-Command-L, showing every Space side by side, then Archived Spaces, Boosts and Archived Tabs, and closing it again">
-</p>
+<!-- demo: library -->
+<video src="https://github.com/user-attachments/assets/d80bbf64-6ccd-4541-becb-6d8c2adb16ed" controls></video>
 
 - **Spaces**: every Space side by side, with its Profile. Rearrange, edit or create one here.
 - **Archived Spaces**: Spaces you put away, ready to restore with their tabs and folders.
@@ -88,11 +94,12 @@ page slides aside without changing its size.
 ## Archive
 
 <kbd>⌘</kbd> <kbd>W</kbd> does not throw a tab away. It archives it, and the
-archive is one keystroke away.
+archive is one keystroke away. The video shows archiving the Grid Systems tab with
+Command-W, opening the archive with Command-Y, searching for soup and restoring
+Soup recipes for October to the Space.
 
-<p align="center">
-  <img src="tour/media/archive.webp" alt="Archiving the Grid Systems tab with Command-W, opening the archive with Command-Y, searching for soup and restoring Soup recipes for October to the Space">
-</p>
+<!-- demo: archive -->
+<video src="https://github.com/user-attachments/assets/e9b558be-f170-4130-89eb-0a7449512938" controls></video>
 
 - <kbd>⌘</kbd> <kbd>Y</kbd> opens Archived Tabs, grouped by day. Search it, then
   click a tab to bring it back to the Space it came from.
@@ -103,11 +110,13 @@ archive is one keystroke away.
 ## Boosts
 
 Make any site yours. A Boost recolours the page, swaps its fonts and zaps the
-parts you never want to see again, and it comes back every time you visit.
+parts you never want to see again, and it comes back every time you visit. The
+video shows opening the Boost editor on an article, dragging the colour wheel from
+warm to green to violet, switching the font to Futura, zapping a newsletter card,
+and inverting the lightness for a dark page.
 
-<p align="center">
-  <img src="tour/media/boosts.webp" alt="Opening the Boost editor on an article, dragging the colour wheel from warm to green to violet, switching the font to Futura, zapping a newsletter card, and inverting the lightness for a dark page">
-</p>
+<!-- demo: boosts -->
+<video src="https://github.com/user-attachments/assets/783d3617-c40e-4281-8f0c-7766a6ea1434" controls></video>
 
 - **Colour.** Drag the wheel and the whole page follows, live. Text, borders,
   SVG and gradients change; photos and video stay as they are. One click inverts
@@ -121,11 +130,13 @@ time. Start one with **New Boost** from the command bar (type `boost`).
 ## Developer Mode
 
 Developer Mode is per site. Turn it on and the page gets the full URL in a
-monospaced toolbar, with the tools you reach for while building.
+monospaced toolbar, with the tools you reach for while building. The video shows
+turning on Developer Mode from the command bar, which adds a toolbar with the full
+URL and developer buttons, then docking Chrome DevTools on the right with
+Option-Command-I and inspecting the headline.
 
-<p align="center">
-  <img src="tour/media/developer-mode.webp" alt="Turning on Developer Mode from the command bar, which adds a toolbar with the full URL and developer buttons, then docking Chrome DevTools on the right with Option-Command-I and inspecting the headline">
-</p>
+<!-- demo: developer-mode -->
+<video src="https://github.com/user-attachments/assets/c68f7ee6-34b0-4512-9509-2168bee4d744" controls></video>
 
 - `localhost` and `*.localhost` sites start in Developer Mode.
 - The toolbar has the full URL, Copy Link, Capture, Console, Network and Inspect
@@ -141,11 +152,12 @@ Every action in the menus and the command bar can have a shortcut. Change them
 in **Settings → Shortcuts**: search, click a shortcut and press the new keys.
 <kbd>Esc</kbd> cancels, <kbd>⌫</kbd> removes, and conflicts are flagged. Each
 shortcut also decides who wins when a website wants the same keys: the website,
-Crack, or both.
+Crack, or both. The video shows searching the shortcut list for split, recording
+Control-Shift-F for Flip Split View Orientation, then pressing Command-W for
+another action and seeing the conflict flagged in red.
 
-<p align="center">
-  <img src="tour/media/shortcuts.webp" alt="Searching the shortcut list for split, recording Control-Shift-F for Flip Split View Orientation, then pressing Command-W for another action and seeing the conflict flagged in red">
-</p>
+<!-- demo: shortcuts -->
+<video src="https://github.com/user-attachments/assets/1005689c-2bdf-4909-9e69-b186e225450d" controls></video>
 
 | Action | Default |
 |---|---|
