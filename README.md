@@ -41,7 +41,7 @@ bottom of the sidebar and with Control-1, then hiding the sidebar with Command-S
 and bringing it back as a floating panel from the window edge.
 
 <!-- demo: sidebar -->
-<video src="https://github.com/user-attachments/assets/386b0aa8-75c8-415e-9091-9e11ca588904" controls></video>
+https://github.com/user-attachments/assets/386b0aa8-75c8-415e-9091-9e11ca588904
 
 - Switch Spaces from the icons at the bottom of the sidebar, or jump with
   <kbd>⌃</kbd> <kbd>1</kbd> … <kbd>9</kbd>. <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> / <kbd>→</kbd> steps through them.
@@ -57,7 +57,7 @@ video shows dragging Icon Set and Grid Systems from Today into the Inspiration
 folder, collapsing the folder, and opening the Q4 Launch folder.
 
 <!-- demo: folders -->
-<video src="https://github.com/user-attachments/assets/f65f16b5-1900-4ad8-b21e-1f11c9d5e5a9" controls></video>
+https://github.com/user-attachments/assets/f65f16b5-1900-4ad8-b21e-1f11c9d5e5a9
 
 - A collapsed folder still shows the tab you are on, so you never lose your place.
 - Right-click a folder for **New Nested Folder…**.
@@ -71,7 +71,7 @@ split it with the article, then dragging Icon Set to the window edge for a third
 pane.
 
 <!-- demo: split -->
-<video src="https://github.com/user-attachments/assets/c5e02951-ba0c-4acc-9504-27446a74388a" controls></video>
+https://github.com/user-attachments/assets/c5e02951-ba0c-4acc-9504-27446a74388a
 
 - The sidebar shows a split as one row, so it moves as one.
 - <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>=</kbd> adds a pane, <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>-</kbd> closes the focused one.
@@ -85,7 +85,7 @@ with Shift-Command-L, showing every Space side by side, then Archived Spaces,
 Boosts and Archived Tabs, and closing it again.
 
 <!-- demo: library -->
-<video src="https://github.com/user-attachments/assets/d80bbf64-6ccd-4541-becb-6d8c2adb16ed" controls></video>
+https://github.com/user-attachments/assets/d80bbf64-6ccd-4541-becb-6d8c2adb16ed
 
 - **Spaces**: every Space side by side, with its Profile. Rearrange, edit or create one here.
 - **Archived Spaces**: Spaces you put away, ready to restore with their tabs and folders.
@@ -99,7 +99,7 @@ Command-W, opening the archive with Command-Y, searching for soup and restoring
 Soup recipes for October to the Space.
 
 <!-- demo: archive -->
-<video src="https://github.com/user-attachments/assets/e9b558be-f170-4130-89eb-0a7449512938" controls></video>
+https://github.com/user-attachments/assets/e9b558be-f170-4130-89eb-0a7449512938
 
 - <kbd>⌘</kbd> <kbd>Y</kbd> opens Archived Tabs, grouped by day. Search it, then
   click a tab to bring it back to the Space it came from.
@@ -116,7 +116,7 @@ warm to green to violet, switching the font to Futura, zapping a newsletter card
 and inverting the lightness for a dark page.
 
 <!-- demo: boosts -->
-<video src="https://github.com/user-attachments/assets/783d3617-c40e-4281-8f0c-7766a6ea1434" controls></video>
+https://github.com/user-attachments/assets/783d3617-c40e-4281-8f0c-7766a6ea1434
 
 - **Colour.** Drag the wheel and the whole page follows, live. Text, borders,
   SVG and gradients change; photos and video stay as they are. One click inverts
@@ -136,7 +136,7 @@ URL and developer buttons, then docking Chrome DevTools on the right with
 Option-Command-I and inspecting the headline.
 
 <!-- demo: developer-mode -->
-<video src="https://github.com/user-attachments/assets/c68f7ee6-34b0-4512-9509-2168bee4d744" controls></video>
+https://github.com/user-attachments/assets/c68f7ee6-34b0-4512-9509-2168bee4d744
 
 - `localhost` and `*.localhost` sites start in Developer Mode.
 - The toolbar has the full URL, Copy Link, Capture, Console, Network and Inspect
@@ -157,7 +157,7 @@ Control-Shift-F for Flip Split View Orientation, then pressing Command-W for
 another action and seeing the conflict flagged in red.
 
 <!-- demo: shortcuts -->
-<video src="https://github.com/user-attachments/assets/1005689c-2bdf-4909-9e69-b186e225450d" controls></video>
+https://github.com/user-attachments/assets/1005689c-2bdf-4909-9e69-b186e225450d
 
 | Action | Default |
 |---|---|
@@ -193,7 +193,7 @@ tabs, then moving and resizing the window, skipping ahead 15 seconds, scrubbing
 the progress bar, pausing, and returning to the tab with **Back to Tab**.
 
 <!-- demo: picture-in-picture -->
-<video src="https://github.com/user-attachments/assets/6cc0b9b8-4e85-413d-9439-6092d8f0a4c1" controls></video>
+https://github.com/user-attachments/assets/6cc0b9b8-4e85-413d-9439-6092d8f0a4c1
 
 - Turn the automatic switch on or off in **Settings → Tabs**: *Enable Picture in
   Picture when you leave a video tab*, or for one site in its site controls.
@@ -223,7 +223,7 @@ switching to a tab in a split view, closing another tab with Option-Return, and
 jumping to a pinned tab in another Space.
 
 <!-- demo: alfred -->
-<video src="https://github.com/user-attachments/assets/f2078a7a-5ea6-4b95-ba9b-60cb8593666b" controls></video>
+https://github.com/user-attachments/assets/f2078a7a-5ea6-4b95-ba9b-60cb8593666b
 
 ## More
 
