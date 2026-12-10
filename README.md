@@ -18,6 +18,7 @@
   <a href="#shortcuts">Shortcuts</a> ·
   <a href="#more">More</a> ·
   <a href="#about">About</a> ·
+  <a href="#privacy">Privacy</a> ·
   <a href="#install">Install</a> ·
   <a href="#building">Building</a>
 </p>
@@ -286,6 +287,48 @@ There are two ways to get Crack: download a build from the
 [releases](https://github.com/April-June-August/Crack-Browser/releases), or
 build the app yourself on top of the prebuilt browser engine, which takes a few
 minutes. Building the engine from source is optional.
+
+## Privacy
+
+Crack is a local browser and nothing more. There is no account to create, no
+sign-in, no cloud sync and no server of ours behind it. Your Spaces, tabs,
+history, passwords and settings stay on your Mac.
+
+- **No account.** Crack has no account system and never will. You open it and
+  browse.
+- **No data collection.** Crack collects nothing about you or how you use it.
+  The app's own code makes no network requests at all: no analytics, no update
+  checks, no phoning home. Every request comes from the pages you open, the
+  search engine you choose and the extensions you install.
+- **No built-in AI, now or later.** There is no assistant, chat panel or page
+  summarizer, and none is planned. Your pages are not sent to any model.
+  Crack does welcome AI tools that *you* choose to run, such as agents that
+  operate your Mac or the browser (computer use): its AppleScript dictionary
+  and the accessibility tree of web pages are there for them.
+
+### Google telemetry that is turned off
+
+Crack runs on Chromium, which talks to Google in a number of places. These are
+off in Crack:
+
+| What | How it is off |
+| --- | --- |
+| Usage statistics (UMA) | Metrics reporting stays at its default off; Crack never turns it on. |
+| Crash reports | Crash uploading (Crashpad) is not set up, so no crash report leaves your Mac. |
+| Google account sign-in and Chrome Sync | Crack ships without Google API keys or an OAuth client, so browser sign-in and sync are unavailable. Signing in to Google *websites* works as usual. |
+| Autofill server queries | `AutofillServerCommunication` is disabled: forms you fill are not sent to Google for field prediction. Autofill itself works locally. |
+| Network time queries | `NetworkTimeServiceQuerying` is disabled: Chromium does not ask Google's time servers. |
+| Topics API | `BrowsingTopics` is disabled. |
+| Account-linked Safe Browsing | `TailoredSecurityIntegration` is disabled. |
+| "About this site" and merchant ratings | `PageInfoAboutThisSite`, `PageInfoAboutThisSiteMoreLangs` and `MerchantTrust` are disabled, so the site info panel does not look the site up with Google. |
+| Gemini in Chrome and Google's AI features | `Glic`, `ContextualTasks`, `ContextualCueingV2` and `PageContentCache` are disabled. |
+| Google Lens overlay | `LensOverlay` is disabled. |
+| Live Caption | `LiveCaption` is disabled. |
+| Media engagement preload list | `PreloadMediaEngagementData` is disabled. |
+
+The feature switches are set in
+[`Sources/CrackCEF/CrackChromiumPrivacy.h`](Sources/CrackCEF/CrackChromiumPrivacy.h),
+so you can check them yourself.
 
 ## Install
 
