@@ -13,9 +13,12 @@
   <a href="#split-view">Split View</a> ·
   <a href="#library">Library</a> ·
   <a href="#archive">Archive</a> ·
+  <a href="#space-themes">Space Themes</a> ·
   <a href="#boosts">Boosts</a> ·
   <a href="#developer-mode">Developer Mode</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
+  <a href="#picture-in-picture">Picture in Picture</a> ·
+  <a href="#applescript">AppleScript</a> ·
   <a href="#more">More</a> ·
   <a href="#about">About</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -26,7 +29,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="tour/media/hero-dark.webp">
-    <img src="tour/media/hero.webp" alt="Crack with the Studio Space open: Favorites at the top of the sidebar, pinned tabs and an Inspiration folder, Today tabs with a split pair below, and an article in the page area">
+    <img src="tour/media/hero.webp" alt="A Crack window: Favorites at the top of the sidebar, pinned tabs and a folder, Today tabs with a split pair below, and an article in the page area">
   </picture>
 </p>
 
@@ -37,12 +40,13 @@
 Everything lives in one column on the left. **Favorites** sit at the top and are
 shared by every Space that uses the same Profile. Below them, each **Space** keeps
 its own pinned tabs, folders and Today tabs, with its own colours. The video shows
-switching between the Studio, Research and Weekend Spaces from the icons at the
-bottom of the sidebar and with Control-1, then hiding the sidebar with Command-S
-and bringing it back as a floating panel from the window edge.
+switching between three Spaces from the icons at the bottom of the sidebar and
+with Control-1, then hiding the sidebar with Command-S,
+bringing it back as a floating panel from the window edge, and keeping it open
+again with Command-S.
 
 <!-- demo: sidebar -->
-https://github.com/user-attachments/assets/386b0aa8-75c8-415e-9091-9e11ca588904
+https://github.com/user-attachments/assets/db0ea9ed-83d0-42fe-a60f-c7b6278ffbf8
 
 - Switch Spaces from the icons at the bottom of the sidebar, or jump with
   <kbd>⌃</kbd> <kbd>1</kbd> … <kbd>9</kbd>. <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> / <kbd>→</kbd> steps through them.
@@ -54,11 +58,11 @@ https://github.com/user-attachments/assets/386b0aa8-75c8-415e-9091-9e11ca588904
 ## Folders
 
 Drag tabs into a folder, nest folders, and collapse what you are not using. The
-video shows dragging Icon Set and Grid Systems from Today into the Inspiration
-folder, collapsing the folder, and opening the Q4 Launch folder.
+video shows dragging two tabs from Today into a pinned folder, collapsing it, and
+opening another folder.
 
 <!-- demo: folders -->
-https://github.com/user-attachments/assets/f65f16b5-1900-4ad8-b21e-1f11c9d5e5a9
+https://github.com/user-attachments/assets/1874a284-7b02-4b19-8e4a-8f1fbaed4fd3
 
 - A collapsed folder still shows the tab you are on, so you never lose your place.
 - Right-click a folder for **New Nested Folder…**.
@@ -67,12 +71,11 @@ https://github.com/user-attachments/assets/f65f16b5-1900-4ad8-b21e-1f11c9d5e5a9
 
 Drag a tab from the sidebar onto the page to put the two side by side. Drop
 another one on the window edge for a third pane, up to four. The video shows
-dragging Palette Generator from the sidebar onto the right half of the page to
-split it with the article, then dragging Icon Set to the window edge for a third
-pane.
+dragging a tab from the sidebar onto the right half of the page to split the
+two, then dragging another tab to the window edge for a third pane.
 
 <!-- demo: split -->
-https://github.com/user-attachments/assets/c5e02951-ba0c-4acc-9504-27446a74388a
+https://github.com/user-attachments/assets/4eef19f6-4f9c-4c20-b6c4-b06578c1c991
 
 - The sidebar shows a split as one row, so it moves as one.
 - <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>=</kbd> adds a pane, <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>-</kbd> closes the focused one.
@@ -86,7 +89,7 @@ with Shift-Command-L, showing every Space side by side, then Archived Spaces,
 Boosts and Archived Tabs, and closing it again.
 
 <!-- demo: library -->
-https://github.com/user-attachments/assets/d80bbf64-6ccd-4541-becb-6d8c2adb16ed
+https://github.com/user-attachments/assets/65a4c817-98f9-4934-b61d-49b7b7f0d1aa
 
 - **Spaces**: every Space side by side, with its Profile. Rearrange, edit or create one here.
 - **Archived Spaces**: Spaces you put away, ready to restore with their tabs and folders.
@@ -95,12 +98,12 @@ https://github.com/user-attachments/assets/d80bbf64-6ccd-4541-becb-6d8c2adb16ed
 ## Archive
 
 <kbd>⌘</kbd> <kbd>W</kbd> does not throw a tab away. It archives it, and the
-archive is one keystroke away. The video shows archiving the Grid Systems tab with
-Command-W, opening the archive with Command-Y, searching for soup and restoring
-Soup recipes for October to the Space.
+archive is one keystroke away. The video shows archiving a tab with Command-W,
+opening the archive with Command-Y, searching it and restoring an older tab to
+Today, then clicking the notice that it was restored to go to the tab.
 
 <!-- demo: archive -->
-https://github.com/user-attachments/assets/e9b558be-f170-4130-89eb-0a7449512938
+https://github.com/user-attachments/assets/bbe7c13d-9a6f-4d52-8ea6-7c38765353cb
 
 - <kbd>⌘</kbd> <kbd>Y</kbd> opens Archived Tabs, grouped by day. Search it, then
   click a tab to bring it back to the Space it came from.
@@ -108,16 +111,45 @@ https://github.com/user-attachments/assets/e9b558be-f170-4130-89eb-0a7449512938
 - Automatic archiving is off by default. Turn it on in **Settings → Tabs**
   (*Archive tabs I haven’t used in*) and pick the interval.
 
+### Archived Spaces
+
+A Space you are not using can be put away whole. Right-click its name at the top
+of the sidebar and choose **Archive Space…**: it moves to **Library → Archived
+Spaces** with its pinned tabs, folders and Today tabs, and comes back the same
+way. The video shows archiving a Space from its name in the sidebar, then
+restoring it, tabs and all, from Archived Spaces in the Library.
+
+<!-- demo: archived-spaces -->
+https://github.com/user-attachments/assets/b0f2ebcc-ab76-4889-90e2-8a00a7dd3947
+
+## Space Themes
+
+Every Space has its own colours. Right-click a Space's name and choose **Edit
+Theme Color…**. The video shows, in a Space with no tab open, dragging a colour
+on the pad, adding a second colour, picking presets from a later page, setting
+the intensity and adding grain. Then it opens a page that follows the system
+appearance and switches between Dark, Light and Automatic.
+
+<!-- demo: space-themes -->
+https://github.com/user-attachments/assets/1b85ee58-a625-4a6d-813d-57a8f5c5b1dd
+
+- Drag the dots on the pad to change the colours; **+** and **−** set how many
+  there are, up to three. The arrows by the presets show more of them.
+- The wavy slider sets how strong the colours are. Click the dial's centre to
+  change the grain texture, and drag its ring to set how much grain there is.
+- **Light** and **Dark** set the appearance of the whole app, web pages included.
+  **Automatic** follows macOS.
+
 ## Boosts
 
 Make any site yours. A Boost recolours the page, swaps its fonts and zaps the
 parts you never want to see again, and it comes back every time you visit. The
-video shows opening the Boost editor on an article, dragging the colour wheel from
-warm to green to violet, switching the font to Futura, zapping a newsletter card,
-and inverting the lightness for a dark page.
+video shows opening the Boost editor on an article, sweeping the colour wheel
+from warm to green to violet and settling on a soft warm tint, switching the font
+to Futura, and zapping a note above the article.
 
 <!-- demo: boosts -->
-https://github.com/user-attachments/assets/783d3617-c40e-4281-8f0c-7766a6ea1434
+https://github.com/user-attachments/assets/da10e771-5d22-4996-8fda-f9eba2f1c2df
 
 - **Colour.** Drag the wheel and the whole page follows, live. Text, borders,
   SVG and gradients change; photos and video stay as they are. One click inverts
@@ -132,12 +164,12 @@ time. Start one with **New Boost** from the command bar (type `boost`).
 
 Developer Mode is per site. Turn it on and the page gets the full URL in a
 monospaced toolbar, with the tools you reach for while building. The video shows
-turning on Developer Mode from the command bar, which adds a toolbar with the full
+turning on Developer Mode from the command bar (type `dev mode`), which adds a toolbar with the full
 URL and developer buttons, then docking Chrome DevTools on the right with
 Option-Command-I and inspecting the headline.
 
 <!-- demo: developer-mode -->
-https://github.com/user-attachments/assets/c68f7ee6-34b0-4512-9509-2168bee4d744
+https://github.com/user-attachments/assets/ecc38d09-3690-4222-874d-2f5c61a92701
 
 - `localhost` and `*.localhost` sites start in Developer Mode.
 - The toolbar has the full URL, Copy Link, Capture, Console, Network and Inspect
@@ -158,43 +190,19 @@ Control-Shift-F for Flip Split View Orientation, then pressing Command-W for
 another action and seeing the conflict flagged in red.
 
 <!-- demo: shortcuts -->
-https://github.com/user-attachments/assets/1005689c-2bdf-4909-9e69-b186e225450d
-
-| Action | Default |
-|---|---|
-| New tab, command bar | <kbd>⌘</kbd> <kbd>T</kbd> |
-| Edit the URL | <kbd>⌘</kbd> <kbd>L</kbd> |
-| Archive tab | <kbd>⌘</kbd> <kbd>W</kbd> |
-| Restore last closed tab | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> |
-| Pin or unpin tab | <kbd>⌘</kbd> <kbd>D</kbd> |
-| Go to tab 1 to 9 | <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>9</kbd> |
-| Go to Space 1 to 9 | <kbd>⌃</kbd> <kbd>1</kbd> … <kbd>9</kbd> |
-| Next or previous Space | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>→</kbd> / <kbd>←</kbd> |
-| Next or previous tab | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>↓</kbd> / <kbd>↑</kbd> |
-| Tab switcher | <kbd>⌃</kbd> <kbd>Tab</kbd> |
-| Show or hide the sidebar | <kbd>⌘</kbd> <kbd>S</kbd> |
-| Show or hide the toolbar | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>D</kbd> |
-| Reveal the current tab | <kbd>⌃</kbd> <kbd>Space</kbd> |
-| Library | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>L</kbd> |
-| Archived tabs | <kbd>⌘</kbd> <kbd>Y</kbd> |
-| Downloads | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>J</kbd> |
-| Add or close a split pane | <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>=</kbd> / <kbd>-</kbd> |
-| Copy URL, as Markdown | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>C</kbd>, <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>C</kbd> |
-| Capture | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>2</kbd> |
-| New Little Crack | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>N</kbd> |
-| Developer Mode for this site | <kbd>⌃</kbd> <kbd>D</kbd> |
-| Developer Tools, console, source | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>I</kbd>, <kbd>J</kbd>, <kbd>U</kbd> |
+https://github.com/user-attachments/assets/d196fe52-fda1-4975-86f0-27c260917d85
 
 ## Picture in Picture
 
 Play a video and leave its tab: it keeps playing in a floating window. Drag it
 anywhere, pull an edge or corner to resize it, and hover for the controls. The
-video shows a video starting in Picture in Picture on its own when you switch
-tabs, then moving and resizing the window, skipping ahead 15 seconds, scrubbing
-the progress bar, pausing, and returning to the tab with **Back to Tab**.
+video starts on a playing video and switches tabs, so the video moves to
+Picture in Picture on its own. Then it moves and resizes the window, skips ahead
+15 seconds twice, scrubs the progress bar, pauses and plays, and returns to the
+tab with **Back to Tab**.
 
 <!-- demo: picture-in-picture -->
-https://github.com/user-attachments/assets/6cc0b9b8-4e85-413d-9439-6092d8f0a4c1
+https://github.com/user-attachments/assets/e1fb78e1-c3dd-472e-a872-f2fbba52fc6d
 
 - Turn the automatic switch on or off in **Settings → Tabs**: *Enable Picture in
   Picture when you leave a video tab*, or for one site in its site controls.
@@ -219,12 +227,11 @@ end tell
 
 [Crack Browser Companion](https://github.com/April-June-August/Alfred--Crack-Browser-Companion)
 is an Alfred workflow built on it: search your Spaces and tabs from Alfred, switch
-to one, or close it. The video shows searching from Alfred with a hotkey,
-switching to a tab in a split view, closing another tab with Option-Return, and
-jumping to a pinned tab in another Space.
+to one, or close it. The video shows searching from Alfred, switching to a tab,
+closing another with Option-Return, and jumping to a pinned tab in another Space.
 
 <!-- demo: alfred -->
-https://github.com/user-attachments/assets/f2078a7a-5ea6-4b95-ba9b-60cb8593666b
+https://github.com/user-attachments/assets/c4dc100e-6dcf-44d5-a0d5-2fc751ef8ff7
 
 ## More
 
@@ -236,36 +243,32 @@ https://github.com/user-attachments/assets/f2078a7a-5ea6-4b95-ba9b-60cb8593666b
       search, open tabs, archived tabs and every command.
     </td>
     <td width="50%" valign="top">
-      <img src="tour/media/peek.webp" alt="An article open in Peek, a card over the dimmed Roadmap page, with buttons to close or expand it">
+      <img src="tour/media/peek.webp" alt="An article open in Peek, a card over the dimmed page, with buttons to close or expand it">
       <br><b>Peek.</b> Links from Favorites and pinned tabs to other sites open in a
       card over the page, so your pinned tab stays where it is.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="tour/media/little-crack.webp" alt="A Little Crack window: one address pill and an Open in Studio button above the page">
+      <img src="tour/media/little-crack.webp" alt="A Little Crack window: one address pill and a button to move the page into a Space">
       <br><b>Little Crack.</b> Links from other apps open in a small window. Keep it
       with <kbd>⌘</kbd> <kbd>O</kbd>, or close it and it goes to the archive.
     </td>
     <td width="50%" valign="top">
-      <img src="tour/media/space-themes.webp" alt="The Space theme editor open under the sidebar: a colour pad with three colour handles, light and dark buttons, a row of preset colours and a grain control">
-      <br><b>Space themes.</b> Give every Space its own colours: drag them on the
-      wheel, pick a preset, choose light or dark, add grain.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="tour/media/air-traffic-control.webp" alt="The Air Traffic Control sheet with three routes: URLs containing papers open in the Research Space, design in the Studio Space and atlas in Little Crack, with Little Crack as the default">
-    </td>
-    <td width="50%" valign="middle">
-      <b>Air Traffic Control.</b> Decide where links land. Each route matches the
+      <img src="tour/media/air-traffic-control.webp" alt="The Air Traffic Control sheet with three routes that send matching URLs to two Spaces and to Little Crack, with Little Crack as the default">
+      <br><b>Air Traffic Control.</b> Decide where links land. Each route matches the
       URL, or a word in it, and opens the link in a Space or in Little Crack.
-      Links that match no route go to the <b>Default</b>.
-      <br><br>Open it from <b>Settings → Links</b>, or run <b>Air Traffic Control</b>
-      from the command bar.
+      Links that match no route go to the <b>Default</b>. Open it from
+      <b>Settings → Links</b>, or run <b>Air Traffic Control</b> from the command bar.
     </td>
   </tr>
 </table>
+
+- **Reorder Spaces.** Drag the Space icons at the bottom of the sidebar.
+- **Never archive on its own.** Automatic archiving is optional: leave it off in
+  **Settings → Tabs** and a tab is only archived when you close it.
+- **Haptic feedback.** On a trackpad, reordering tabs taps lightly at each new drop
+  position. Turn it off in **Settings → Tabs**.
 
 ---
 
