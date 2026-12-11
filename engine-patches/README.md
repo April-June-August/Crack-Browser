@@ -36,6 +36,8 @@ by hand.
 | 21 | [`pip-size-limits`](cef/pip-size-limits/README.md) | Picture in Picture size limits left to the embedder |
 | 22 | [`pip-host`](cef/pip-host/README.md) | Picture in Picture video in the embedder's window |
 | 23 | [`open-url-request`](cef/open-url-request/README.md) | New contents opened with their request body |
+| 24 | [`web-accessibility`](cef/web-accessibility/README.md) | Accessibility for the web contents of the whole process |
+| 25 | [`shutdown-confirmation`](cef/shutdown-confirmation/README.md) | Asking pages before the application quits |
 
 `scripts/engine/cef-engine.py key` hashes every base patch and
 `cef/media-series.json` into the patch key that the built engine records;
