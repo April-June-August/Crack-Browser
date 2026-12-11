@@ -28,10 +28,7 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="tour/media/hero-dark.webp">
-    <img src="tour/media/hero.webp" alt="A Crack window: Favorites at the top of the sidebar, pinned tabs and a folder, Today tabs with a split pair below, and an article in the page area">
-  </picture>
+  <img src="tour/media/hero.webp" alt="A Crack window split down the middle, dark on the left and light on the right: Favorites at the top of the sidebar, a pinned folder of blogs, Today tabs below, and a website in the page area">
 </p>
 
 ---
