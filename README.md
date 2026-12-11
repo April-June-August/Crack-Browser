@@ -37,11 +37,7 @@
 
 Everything lives in one column on the left. **Favorites** sit at the top and are
 shared by every Space that uses the same Profile. Below them, each **Space** keeps
-its own pinned tabs, folders and Today tabs, with its own colours. The video shows
-switching between three Spaces from the icons at the bottom of the sidebar and
-with Control-1, then hiding the sidebar with Command-S,
-bringing it back as a floating panel from the window edge, and keeping it open
-again with Command-S.
+its own pinned tabs, folders and Today tabs, with its own colours.
 
 <!-- demo: sidebar -->
 https://github.com/user-attachments/assets/db0ea9ed-83d0-42fe-a60f-c7b6278ffbf8
@@ -55,9 +51,7 @@ https://github.com/user-attachments/assets/db0ea9ed-83d0-42fe-a60f-c7b6278ffbf8
 
 ## Folders
 
-Drag tabs into a folder, nest folders, and collapse what you are not using. The
-video shows dragging two tabs from Today into a pinned folder, collapsing it, and
-opening another folder.
+Drag tabs into a folder, nest folders, and collapse what you are not using.
 
 <!-- demo: folders -->
 https://github.com/user-attachments/assets/1874a284-7b02-4b19-8e4a-8f1fbaed4fd3
@@ -68,9 +62,7 @@ https://github.com/user-attachments/assets/1874a284-7b02-4b19-8e4a-8f1fbaed4fd3
 ## Split View
 
 Drag a tab from the sidebar onto the page to put the two side by side. Drop
-another one on the window edge for a third pane, up to four. The video shows
-dragging a tab from the sidebar onto the right half of the page to split the
-two, then dragging another tab to the window edge for a third pane.
+another one on the window edge for a third pane, up to four.
 
 <!-- demo: split -->
 https://github.com/user-attachments/assets/4eef19f6-4f9c-4c20-b6c4-b06578c1c991
@@ -82,9 +74,7 @@ https://github.com/user-attachments/assets/4eef19f6-4f9c-4c20-b6c4-b06578c1c991
 ## Library
 
 <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>L</kbd> opens the Library inside the window. The
-page slides aside without changing its size. The video shows opening the Library
-with Shift-Command-L, showing every Space side by side, then Archived Spaces,
-Boosts and Archived Tabs, and closing it again.
+page slides aside without changing its size.
 
 <!-- demo: library -->
 https://github.com/user-attachments/assets/65a4c817-98f9-4934-b61d-49b7b7f0d1aa
@@ -96,9 +86,7 @@ https://github.com/user-attachments/assets/65a4c817-98f9-4934-b61d-49b7b7f0d1aa
 ## Archive
 
 <kbd>⌘</kbd> <kbd>W</kbd> does not throw a tab away. It archives it, and the
-archive is one keystroke away. The video shows archiving a tab with Command-W,
-opening the archive with Command-Y, searching it and restoring an older tab to
-Today, then clicking the notice that it was restored to go to the tab.
+archive is one keystroke away.
 
 <!-- demo: archive -->
 https://github.com/user-attachments/assets/bbe7c13d-9a6f-4d52-8ea6-7c38765353cb
@@ -114,8 +102,7 @@ https://github.com/user-attachments/assets/bbe7c13d-9a6f-4d52-8ea6-7c38765353cb
 A Space you are not using can be put away whole. Right-click its name at the top
 of the sidebar and choose **Archive Space…**: it moves to **Library → Archived
 Spaces** with its pinned tabs, folders and Today tabs, and comes back the same
-way. The video shows archiving a Space from its name in the sidebar, then
-restoring it, tabs and all, from Archived Spaces in the Library.
+way.
 
 <!-- demo: archived-spaces -->
 https://github.com/user-attachments/assets/b0f2ebcc-ab76-4889-90e2-8a00a7dd3947
@@ -123,10 +110,7 @@ https://github.com/user-attachments/assets/b0f2ebcc-ab76-4889-90e2-8a00a7dd3947
 ## Space Themes
 
 Every Space has its own colours. Right-click a Space's name and choose **Edit
-Theme Color…**. The video shows, in a Space with no tab open, dragging a colour
-on the pad, adding a second colour, picking presets from a later page, setting
-the intensity and adding grain. Then it opens a page that follows the system
-appearance and switches between Dark, Light and Automatic.
+Theme Color…**.
 
 <!-- demo: space-themes -->
 https://github.com/user-attachments/assets/1b85ee58-a625-4a6d-813d-57a8f5c5b1dd
@@ -141,10 +125,7 @@ https://github.com/user-attachments/assets/1b85ee58-a625-4a6d-813d-57a8f5c5b1dd
 ## Boosts
 
 Make any site yours. A Boost recolours the page, swaps its fonts and zaps the
-parts you never want to see again, and it comes back every time you visit. The
-video shows opening the Boost editor on an article, sweeping the colour wheel
-from warm to green to violet and settling on a soft warm tint, switching the font
-to Futura, and zapping a note above the article.
+parts you never want to see again, and it comes back every time you visit.
 
 <!-- demo: boosts -->
 https://github.com/user-attachments/assets/da10e771-5d22-4996-8fda-f9eba2f1c2df
@@ -161,10 +142,7 @@ time. Start one with **New Boost** from the command bar (type `boost`).
 ## Developer Mode
 
 Developer Mode is per site. Turn it on and the page gets the full URL in a
-monospaced toolbar, with the tools you reach for while building. The video shows
-turning on Developer Mode from the command bar (type `dev mode`), which adds a toolbar with the full
-URL and developer buttons, then docking Chrome DevTools on the right with
-Option-Command-I and inspecting the headline.
+monospaced toolbar, with the tools you reach for while building.
 
 <!-- demo: developer-mode -->
 https://github.com/user-attachments/assets/ecc38d09-3690-4222-874d-2f5c61a92701
@@ -183,9 +161,7 @@ Every action in the menus and the command bar can have a shortcut. Change them
 in **Settings → Shortcuts**: search, click a shortcut and press the new keys.
 <kbd>Esc</kbd> cancels, <kbd>⌫</kbd> removes, and conflicts are flagged. Each
 shortcut also decides who wins when a website wants the same keys: the website,
-Crack, or both. The video shows searching the shortcut list for split, recording
-Control-Shift-F for Flip Split View Orientation, then pressing Command-W for
-another action and seeing the conflict flagged in red.
+Crack, or both.
 
 <!-- demo: shortcuts -->
 https://github.com/user-attachments/assets/d196fe52-fda1-4975-86f0-27c260917d85
@@ -193,11 +169,7 @@ https://github.com/user-attachments/assets/d196fe52-fda1-4975-86f0-27c260917d85
 ## Picture in Picture
 
 Play a video and leave its tab: it keeps playing in a floating window. Drag it
-anywhere, pull an edge or corner to resize it, and hover for the controls. The
-video starts on a playing video and switches tabs, so the video moves to
-Picture in Picture on its own. Then it moves and resizes the window, skips ahead
-15 seconds twice, scrubs the progress bar, pauses and plays, and returns to the
-tab with **Back to Tab**.
+anywhere, pull an edge or corner to resize it, and hover for the controls.
 
 <!-- demo: picture-in-picture -->
 https://github.com/user-attachments/assets/e1fb78e1-c3dd-472e-a872-f2fbba52fc6d
@@ -225,8 +197,7 @@ end tell
 
 [Crack Browser Companion](https://github.com/April-June-August/Alfred--Crack-Browser-Companion)
 is an Alfred workflow built on it: search your Spaces and tabs from Alfred, switch
-to one, or close it. The video shows searching from Alfred, switching to a tab,
-closing another with Option-Return, and jumping to a pinned tab in another Space.
+to one, or close it.
 
 <!-- demo: alfred -->
 https://github.com/user-attachments/assets/c4dc100e-6dcf-44d5-a0d5-2fc751ef8ff7
