@@ -16,3 +16,4 @@ Crack** shows the same list.
 | [Inconsolata](https://github.com/cyrealtype/Inconsolata) | OFL-1.1 | `resources/CrackAssets/Fonts/Inconsolata-Medium.ttf` | [Inconsolata-OFL-1.1.txt](Inconsolata-OFL-1.1.txt) |
 | [Ionicons](https://github.com/ionic-team/ionicons) | MIT | `resources/CrackAssets/Fonts/ionicons.ttf`, a Fontello build of Ionicons glyphs | [Ionicons-MIT.txt](Ionicons-MIT.txt) |
 | [gemoji](https://github.com/github/gemoji) | MIT | `resources/CrackAssets/emojis.json`, emoji data in gemoji's format | [gemoji-MIT.txt](gemoji-MIT.txt) |
+| [Simple Icons](https://simpleicons.org) | CC0-1.0 | Ko-fi and GitHub Sponsors icons in `tour/media/support-kofi.svg` and `tour/media/support-github.svg` | [SimpleIcons-CC0-1.0.txt](SimpleIcons-CC0-1.0.txt) |

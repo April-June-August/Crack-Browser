@@ -63,6 +63,13 @@
       "license": "MIT",
       "usage": "resources/CrackAssets/emojis.json, emoji data in gemoji's format.",
       "file": "gemoji-MIT.txt"
+    },
+    {
+      "name": "Simple Icons",
+      "url": "https://simpleicons.org",
+      "license": "CC0-1.0",
+      "usage": "Ko-fi and GitHub Sponsors icons in tour/media/support-kofi.svg and tour/media/support-github.svg, the support buttons of the public README.",
+      "file": "SimpleIcons-CC0-1.0.txt"
     }
   ]
 }

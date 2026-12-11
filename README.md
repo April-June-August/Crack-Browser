@@ -23,7 +23,8 @@
   <a href="#about">About</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="#install">Install</a> ·
-  <a href="#building">Building</a>
+  <a href="#building">Building</a> ·
+  <a href="#support-this-project">Support</a>
 </p>
 
 <p align="center">
@@ -360,11 +361,6 @@ Crack needs a Mac with Apple silicon and macOS 14 or later.
 Crack does not update itself. To update, download the new release and replace
 the app; your data in `~/Library/Application Support/Crack` is kept.
 
-If you would like a signed and notarized version that opens without these
-steps, you can support the project on Ko-fi:
-
-[![Support Crack on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/mayjunejuly)
-
 ## Building
 
 Requirements: a Mac with Apple silicon, macOS 14 or later, full Xcode (not
@@ -467,10 +463,16 @@ which it sources when present and which git ignores.
 | `brand/` | Editable app icon source |
 | `LICENSES/` | Third-party licenses, also shown in About Crack |
 
-## Notes
+## Support this project
 
-The engine is built with Chromium's proprietary codecs (H.264, AAC). Check the
-codec licensing that applies to you before distributing a build.
+If you would like a signed and notarized version that opens without the steps
+in [Install](#install), you can support the project on Ko-fi or GitHub Sponsors:
+
+<p>
+  <a href="https://ko-fi.com/mayjunejuly"><img src="tour/media/support-kofi.svg" alt="Support me on Ko-fi" height="44"></a>
+  &nbsp;
+  <a href="https://github.com/sponsors/April-June-August"><img src="tour/media/support-github.svg" alt="Sponsor me on GitHub" height="44"></a>
+</p>
 
 ## License
 
