@@ -28,6 +28,8 @@
 	<string>14.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>NSDockTilePlugIn</key>
+	<string>CrackDockTilePlugIn.plugin</string>
 	<key>NSPrincipalClass</key>
 	<string>CrackScriptApplication</string>
 	<key>NSAppleScriptEnabled</key>
@@ -48,6 +50,10 @@
 	<string>Web sites you visit can ask for your location.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Web sites you visit can ask to connect to Bluetooth devices, and passkey sign-ins can use your phone nearby.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Crack shows new files from this folder next to your recent downloads.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Crack shows new screenshots from this folder next to your recent downloads.</string>
 	<!-- macOS asks the first time a page uses WebRTC: Chromium announces a random .local
 	     name over mDNS instead of handing the page this Mac's local IP address. -->
 	<key>NSLocalNetworkUsageDescription</key>

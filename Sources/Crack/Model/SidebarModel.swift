@@ -886,6 +886,9 @@ struct WindowPrefs: Codable, Equatable {
     var focusedSpaceID: UUID?
     var expandedItems: [UUID: SidebarItemExpansionState] = [:]
     var collapsedPinnedSpaces: Set<UUID> = []
+    /// Tabs a collapsed pinned section shows besides the selected one, until
+    /// the section is expanded or collapsed again. Not saved.
+    var peekedPinnedItems: [UUID: [UUID]] = [:]
     /// The tab this window shows in its focused Space, and for every other
     /// Space the tab it showed when it last left that Space. Only the focused
     /// Space's entry is saved: like Arc, a saved window keeps what it shows,

@@ -1,7 +1,6 @@
 import AppKit
 import CrackCEF
 import Observation
-import UniformTypeIdentifiers
 
 struct DownloadEntry: Codable, Identifiable, Equatable {
     enum State: Codable {
@@ -62,9 +61,33 @@ final class DownloadCenter {
     @ObservationIgnored private var folderMonitors: [URL: DownloadFolderMonitor] = [:]
     @ObservationIgnored private var filesByFolder: [URL: [DownloadEntry]] = [:]
     @ObservationIgnored private var folderQueries: [URL: DownloadFolderQuery] = [:]
+    private var access: DownloadFolderAccess
+    /// The part of `access` whose folders have been read. Only this is saved: a
+    /// permission dialog left unanswered must not return at the next launch.
+    private var grantedAccess: DownloadFolderAccess
+    @ObservationIgnored private let accessStore: JSONStore<DownloadFolderAccess>
+    @ObservationIgnored private var profileFolders: [URL: UUID] = [:]
+    @ObservationIgnored private var captureProfile = BrowserProfile.defaultID
+    /// Explains why Crack wants a folder and reports the user's choice, or nil when
+    /// the question could not be shown or its window closed. macOS is asked only
+    /// after a yes.
+    @ObservationIgnored var askUser: ((DownloadFolderQuestion, @escaping @MainActor (Bool?) -> Void) -> Void)?
+    /// The questions waiting for an answer.
+    private var openQuestions: Set<DownloadFolderQuestion.Purpose> = []
+    /// Folders outside the Profiles' download folders that the user agreed to
+    /// look into while this process was running.
+    private var previewFolders: Set<String> = []
+    /// Previews that open once macOS has allowed their folder.
+    @ObservationIgnored private var waitingPreviews: [String: @MainActor () -> Void] = [:]
+    @ObservationIgnored var needsPermission: (URL) -> Bool = DownloadFolderAccess.needsPermission
 
     init(persistent: Bool) {
         history = JSONStore("downloads.json", persistent: persistent)
+        accessStore = JSONStore("download-folders.json", persistent: persistent)
+        let requirement = DownloadFolderAccess.currentRequirement()
+        let saved = accessStore.load { .init(requirement: requirement) }.valid(for: requirement)
+        access = saved
+        grantedAccess = saved
         entries = history.load { [] }.map { entry in
             var entry = entry
             // CEF callbacks are process-local. There is no live control to
@@ -136,23 +159,136 @@ final class DownloadCenter {
         if let index { entries[index] = entry }
         else { entries.insert(entry, at: 0) }
         if entry.state != .inProgress || index == nil { history.save(savedEntries) }
+        if entry.state == .complete { didFinishDownload(entry) }
         if shouldOpen { perform(.open, on: entry) }
         return index == nil ? entry : nil
     }
 
+    /// Records the profiles' download folders and watches the ones this build may
+    /// already read. Any other folder is left alone until the user agrees to
+    /// Crack's own question, after a finished download or in Settings.
     func monitorFolders(for profiles: [BrowserProfile]) {
         let standard = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        var queries: [URL: DownloadFolderQuery] = [:]
+        var folders: [URL: UUID] = [:]
         for profile in profiles.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             let url = profile.downloadDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? standard
-            if let url { queries[url.standardizedFileURL] = .init(profileID: profile.id, capturesOnly: false) }
+            if let url { folders[url.standardizedFileURL] = profile.id }
         }
+        profileFolders = folders
+        captureProfile = profiles.first?.id ?? BrowserProfile.defaultID
+        updateFolderMonitors()
+    }
+
+    /// Whether files that other apps save in the download folders appear with the
+    /// recent files. Turning it on explains the access first; a refusal by the
+    /// user or macOS turns it off again.
+    var showsDownloadFolders: Bool {
+        get { openQuestions.contains(.downloads) || !access.downloads.isEmpty }
+        set {
+            if newValue {
+                askForDownloads(profileFolders.keys.sorted { $0.path < $1.path }, fromSettings: true)
+            } else {
+                changeAccess { $0.downloads = []; $0.downloadsDeclined = true }
+            }
+        }
+    }
+
+    /// The same for new screenshots and screen recordings. A build with another
+    /// code signature starts with it off.
+    var showsCaptures: Bool {
+        get {
+            openQuestions.contains(.captures)
+                || access.captures != nil && access.captures == DownloadFolderQuery.captureDirectory()?.path
+        }
+        set {
+            guard newValue else { changeAccess { $0.captures = nil }; return }
+            guard let folder = DownloadFolderQuery.captureDirectory() else { return }
+            guard needsPermission(folder) else { changeAccess { $0.captures = folder.path }; return }
+            ask(.init(purpose: .captures, folders: [folder], fromSettings: true)) { center, agreed in
+                if agreed == true { center.changeAccess { $0.captures = folder.path } }
+            }
+        }
+    }
+
+    private func askForDownloads(_ folders: [URL], fromSettings: Bool) {
+        let answer: @MainActor (DownloadCenter, Bool?) -> Void = { center, agreed in
+            if agreed != true { folders.forEach { center.waitingPreviews[$0.path] = nil } }
+            guard let agreed else { return }
+            center.changeAccess {
+                if agreed { $0.downloads.formUnion(folders.map(\.path)) }
+                $0.downloadsDeclined = !agreed
+            }
+        }
+        let asking = folders.filter(needsPermission)
+        if asking.isEmpty {
+            answer(self, true)
+        } else {
+            ask(.init(purpose: .downloads, folders: asking, fromSettings: fromSettings), answer: answer)
+        }
+    }
+
+    private func ask(_ question: DownloadFolderQuestion, answer: @escaping @MainActor (DownloadCenter, Bool?) -> Void) {
+        guard let askUser, !question.folders.isEmpty, openQuestions.insert(question.purpose).inserted else { return }
+        askUser(question) { [weak self] agreed in
+            guard let self, self.openQuestions.remove(question.purpose) != nil else { return }
+            answer(self, agreed)
+        }
+    }
+
+    /// Whether this file can be read without macOS asking for its folder. Even a
+    /// thumbnail of a file that Crack just saved reads the folder around it.
+    func canReadWithoutAsking(_ entry: DownloadEntry) -> Bool {
+        guard let folder = entry.fileURL?.deletingLastPathComponent().standardizedFileURL else { return false }
+        return entry.isFolderItem || grantedAccess.downloads.contains(folder.path)
+            || previewFolders.contains(folder.path) || !needsPermission(folder)
+    }
+
+    /// Runs `action`, which reads the file, now or once the user and macOS have
+    /// allowed its folder.
+    func whenReadable(_ entry: DownloadEntry, _ action: @escaping @MainActor () -> Void) {
+        guard let folder = entry.fileURL?.deletingLastPathComponent().standardizedFileURL else { return }
+        if canReadWithoutAsking(entry) {
+            action()
+        } else if profileFolders[folder] == nil {
+            ask(.init(purpose: .preview, folders: [folder], fromSettings: false)) { center, agreed in
+                guard agreed == true else { return }
+                center.previewFolders.insert(folder.path)
+                action()
+            }
+        } else {
+            waitingPreviews[folder.path] = action
+            if !access.downloads.contains(folder.path) { askForDownloads([folder], fromSettings: false) }
+        }
+    }
+
+    private func didFinishDownload(_ entry: DownloadEntry) {
+        guard let folder = entry.fileURL?.deletingLastPathComponent().standardizedFileURL,
+              profileFolders[folder] != nil, !access.downloads.contains(folder.path),
+              !access.downloadsDeclined else { return }
+        askForDownloads([folder], fromSettings: false)
+    }
+
+    private func changeAccess(_ change: (inout DownloadFolderAccess) -> Void) {
+        var changed = access
+        change(&changed)
+        guard changed != access else { return }
+        access = changed
+        saveGrantedAccess(grantedAccess.limited(to: changed))
+        updateFolderMonitors()
+    }
+
+    private func saveGrantedAccess(_ granted: DownloadFolderAccess) {
+        guard granted != grantedAccess else { return }
+        grantedAccess = granted
+        accessStore.save(granted)
+    }
+
+    private func updateFolderMonitors() {
         // Arc's Screenshots and Screen Recordings source resolves the system
         // screencapture location, then filters this folder by capture metadata.
-        if let captures = DownloadFolderQuery.captureDirectory(), queries[captures] == nil {
-            queries[captures] = .init(profileID: profiles.first?.id ?? BrowserProfile.defaultID,
-                                     capturesOnly: true)
-        }
+        let queries = access.queries(profileFolders: profileFolders,
+                                     captureFolder: DownloadFolderQuery.captureDirectory(),
+                                     captureProfile: captureProfile)
         let obsolete = folderMonitors.keys.filter { folderQueries[$0] != queries[$0] }
         for folder in obsolete {
             folderMonitors.removeValue(forKey: folder)
@@ -163,18 +299,37 @@ final class DownloadCenter {
         for (folder, query) in queries where folderMonitors[folder] == nil {
             let token = UUID()
             folderMonitors[folder] = DownloadFolderMonitor(folder: folder, token: token,
-                                                            capturesOnly: query.capturesOnly) { [weak self] files, invalidated in
+                                                            capturesOnly: query.capturesOnly) { [weak self] update in
                 guard let self, self.folderMonitors[folder]?.token == token else { return }
-                if invalidated { self.folderMonitors.removeValue(forKey: folder) }
-                let previous = Dictionary(uniqueKeysWithValues: (self.filesByFolder[folder] ?? []).map { ($0.path, $0) })
-                self.filesByFolder[folder] = files.map { file in
-                    DownloadEntry(id: previous[file.url.path]?.id ?? UUID(), profileID: query.profileID,
-                                  startedAt: file.date, url: "", path: file.url.path,
-                                  name: file.url.lastPathComponent, state: .complete,
-                                  percent: 100, fileExists: true, isFolderItem: true)
-                }
-                self.publishFolderEntries()
+                self.receive(update, from: folder, query: query)
             }
+        }
+    }
+
+    private func receive(_ update: DownloadFolderMonitor.Update, from folder: URL, query: DownloadFolderQuery) {
+        switch update {
+        case .files(let files):
+            let previous = Dictionary(uniqueKeysWithValues: (filesByFolder[folder] ?? []).map { ($0.path, $0) })
+            filesByFolder[folder] = files.map { file in
+                DownloadEntry(id: previous[file.url.path]?.id ?? UUID(), profileID: query.profileID,
+                              startedAt: file.date, url: "", path: file.url.path,
+                              name: file.url.lastPathComponent, state: .complete,
+                              percent: 100, fileExists: true, isFolderItem: true)
+            }
+            publishFolderEntries()
+            var granted = grantedAccess
+            if access.downloads.contains(folder.path) { granted.downloads.insert(folder.path) }
+            if access.captures == folder.path { granted.captures = folder.path }
+            saveGrantedAccess(granted)
+            if granted.downloads.contains(folder.path) { waitingPreviews.removeValue(forKey: folder.path)?() }
+        case .denied:
+            waitingPreviews[folder.path] = nil
+            changeAccess { $0.forget(folder, capturesOnly: query.capturesOnly) }
+        case .unavailable:
+            // The next refresh opens the folder again, if it is back.
+            folderMonitors.removeValue(forKey: folder)
+            filesByFolder.removeValue(forKey: folder)
+            publishFolderEntries()
         }
     }
 
@@ -192,7 +347,10 @@ final class DownloadCenter {
         if updated != entries { entries = updated }
     }
 
-    func flush() { history.saveNow(savedEntries) }
+    func flush() {
+        history.saveNow(savedEntries)
+        accessStore.saveNow(grantedAccess)
+    }
 
     private var savedEntries: [DownloadEntry] { entries.filter { !$0.isIncognito } }
 
@@ -236,83 +394,4 @@ final class DownloadCenter {
             }
         }
     }
-}
-
-private struct DownloadFolderQuery: Equatable {
-    let profileID: UUID
-    let capturesOnly: Bool
-
-    static func captureDirectory() -> URL? {
-        if ProcessInfo.processInfo.environment["CRACK_DATA_DIR"] != nil
-            || Bundle.main.object(forInfoDictionaryKey: "CRACKIsolatedDataSubdirectory") != nil {
-            return AppPaths.supportDir.appendingPathComponent("FixtureCaptures", isDirectory: true)
-        }
-        let location = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location")
-            ?? "~/Desktop"
-        return URL(fileURLWithPath: (location as NSString).expandingTildeInPath,
-                   isDirectory: true).standardizedFileURL
-    }
-}
-
-private final class DownloadFolderMonitor {
-    struct File: Sendable {
-        let url: URL
-        let date: Date
-    }
-
-    let token: UUID
-    private let source: DispatchSourceFileSystemObject
-    private static let queue = DispatchQueue(label: "com.mayjunejuly.crack.download-folders", qos: .utility)
-
-    init?(folder: URL, token: UUID, capturesOnly: Bool, receive: @escaping @MainActor ([File], Bool) -> Void) {
-        let fd = open(folder.path, O_EVTONLY)
-        guard fd >= 0 else { return nil }
-        self.token = token
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
-                                                               eventMask: [.write, .delete, .rename],
-                                                               queue: Self.queue)
-        self.source = source
-        source.setCancelHandler { close(fd) }
-        let scan: (Bool) -> Void = { invalidated in
-            let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isPackageKey]
-            let urls = invalidated ? [] : (try? FileManager.default.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
-            let files = urls.compactMap { url -> File? in
-                guard !["crdownload", "download"].contains(url.pathExtension.lowercased()),
-                      let values = try? url.resourceValues(forKeys: keys),
-                      values.isRegularFile == true || values.isPackage == true,
-                      let date = values.contentModificationDate else { return nil }
-                if capturesOnly && !Self.isSystemCapture(url) { return nil }
-                return File(url: url, date: date)
-            }
-            DispatchQueue.main.async { receive(files, invalidated) }
-        }
-        source.setEventHandler { [weak self] in
-            guard let self else { return }
-            scan(!self.source.data.intersection([.delete, .rename]).isEmpty)
-        }
-        source.resume()
-        Self.queue.async { scan(false) }
-    }
-
-    private static func isSystemCapture(_ url: URL) -> Bool {
-        // Arc tests membership of this key in NSFileExtendedAttributes; it
-        // does not classify screenshots using localized filenames.
-        guard listxattr(url.path, nil, 0, 0) >= 0 else { return false }
-        if getxattr(url.path, "com.apple.metadata:kMDItemIsScreenCapture", nil, 0, 0, 0) >= 0 {
-            return true
-        }
-        // Arc's companion recording flag accepts a movie only when it has
-        // no download-origin metadata.
-        guard getxattr(url.path, "com.apple.metadata:kMDItemWhereFroms", nil, 0, 0, 0) < 0 else {
-            return false
-        }
-        // Fall back to an extension-derived data type when resource values do not
-        // supply a type, as Arc's URL type helper does.
-        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-            ?? UTType(filenameExtension: url.pathExtension, conformingTo: .data)
-        return type?.conforms(to: .movie) == true
-    }
-
-    deinit { source.cancel() }
 }

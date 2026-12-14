@@ -64,6 +64,8 @@ build() {
   [ -d "$APP/Contents/Frameworks/$NAME Helper.app" ] || bootstrap
   write_dev_info || return 1
   cp resources/AppIcon.icns resources/Assets.car "$APP/Contents/Resources/" || return 1
+  scripts/release/bundle-app-icons.sh "$APP" 0.0.0-dev 0 || return 1
+  codesign --force --sign - "$APP/Contents/PlugIns/CrackDockTilePlugIn.plugin" || return 1
   for entry in "${HELPERS[@]}"; do
     local ns="${entry%%|*}"
     local helper="$APP/Contents/Frameworks/$NAME Helper$ns.app"

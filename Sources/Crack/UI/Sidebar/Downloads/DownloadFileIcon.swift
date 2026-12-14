@@ -1,22 +1,36 @@
 import AppKit
 import QuickLookThumbnailing
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DownloadFileIcon: View {
     let file: URL
     let size: CGFloat
+    /// False while reading the file could make macOS ask for its folder.
+    let readable: Bool
     @State private var image: NSImage?
 
+    private struct Source: Equatable { let file: URL, readable: Bool }
+
     var body: some View {
-        Image(nsImage: image ?? NSWorkspace.shared.icon(forFile: file.path))
+        Image(nsImage: image ?? placeholder)
             .resizable().scaledToFit()
             .frame(width: size, height: size)
             .accessibilityHidden(true)
-            .task(id: file) {
+            .task(id: Source(file: file, readable: readable)) {
                 image = nil
+                guard readable else { return }
                 let thumbnail = await Self.thumbnail(for: file, size: size)
                 if !Task.isCancelled { image = thumbnail }
             }
+    }
+
+    private var placeholder: NSImage {
+        readable ? NSWorkspace.shared.icon(forFile: file.path) : Self.typeIcon(for: file)
+    }
+
+    static func typeIcon(for file: URL) -> NSImage {
+        NSWorkspace.shared.icon(for: UTType(filenameExtension: file.pathExtension) ?? .data)
     }
 
     static func thumbnail(for file: URL, size: CGFloat) async -> NSImage? {
@@ -37,6 +51,9 @@ struct DownloadFileIcon: View {
 struct SidebarBadgingIconImage: View {
     let file: URL
     let shadow: Color
+    /// False while reading the file could make macOS ask for its folder. The
+    /// slot then shows the icon of the file's type.
+    let readable: Bool
     @State private var image: NSImage?
 
     var body: some View {
@@ -55,9 +72,14 @@ struct SidebarBadgingIconImage: View {
         .accessibilityHidden(true)
         .onAppear { load(file) }
         .onChange(of: file) { load(file) }
+        .onChange(of: readable) { load(file) }
     }
 
     private func load(_ url: URL) {
+        guard readable else {
+            image = DownloadFileIcon.typeIcon(for: url)
+            return
+        }
         let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 256, height: 256),
                                                    scale: 1, representationTypes: [.icon, .thumbnail])
         DispatchQueue.global(qos: .userInitiated).async {

@@ -672,13 +672,15 @@ final class SidebarListDropView: NSView {
     func acceptNativeProposal() { nativeProposalRejected = false }
 
     /// The real NSOutlineView validator supplies this proposal. External .on
-    /// is an absolute insertion at index 0 under the target, including tabs;
+    /// is an absolute insertion at index 0 under the target, which is never a
+    /// tab: the validator turns a tab's middle into an insertion below it.
     /// Arc does not route it through the internal-tab split action.
     @discardableResult
     func updateExternalNativeTarget(_ target: SidebarListDrop.Target?, strategy: SidebarExternalInsertionStrategy? = nil) -> Bool {
         guard let externalSession, let delegate,
               delegate.ui.listDropOwner == ownershipID else { return false }
-        let validTarget = delegate.store.sidebarExternalDropLocation(target, in: delegate.space.id) == nil ? nil : target
+        let validTarget = delegate.store.sidebarExternalDropLocation(target, in: delegate.space.id,
+            adding: externalSession.strings.count) == nil ? nil : target
         delegate.updateExternal(externalSession.strings, target: validTarget, strategy: strategy)
         return validTarget != nil
     }
@@ -752,6 +754,9 @@ final class SidebarListDropView: NSView {
             if let created {
                 delegate.ui.completedExternalDrop = externalSession.id
                 delegate.ui.onExternalSidebarTabsCreated?(created)
+                // Next to a visible row the new tabs must be visible too. A drop
+                // on a closed folder's own row keeps that folder closed.
+                if case .relative? = drop.externalInsertionStrategy { delegate.store.revealExternallyDroppedTabs(created) }
             }
         } else {
             guard let operation = delegate.store.sidebarDragOperation(for: sources,

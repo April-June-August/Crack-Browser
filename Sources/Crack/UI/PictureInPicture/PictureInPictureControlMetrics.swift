@@ -36,6 +36,37 @@ enum PictureInPictureSizeClass: Int, CaseIterable {
     var closeShowsTitle: Bool { self != .tiny }
 }
 
+/// The arrow of Back to Tab: the shaft runs up the middle of its frame, with
+/// the head at the top edge, and the whole is then turned to point up and to
+/// the left. Hovering lengthens the shaft and moves the arrow forward along
+/// its own direction, so the tip travels up and left by the same amount.
+struct PictureInPictureBackArrowPose: Equatable {
+    static let frameSize: CGFloat = 12
+    static let headFraction: CGFloat = 0.4
+    static let rotationRadians: Double = -.pi / 4
+
+    let lengthScale: CGFloat
+    /// Applied before the rotation.
+    let offset: CGSize
+
+    init(hovered: Bool) {
+        lengthScale = hovered ? 1.2 : 0.8
+        offset = CGSize(width: 0, height: hovered ? -2 : 2)
+    }
+
+    /// Where a point of the arrow's own frame lands, relative to the center of
+    /// the frame and with y pointing down, after the offset and the rotation.
+    func placed(_ point: CGPoint) -> CGPoint {
+        let x = point.x - Self.frameSize / 2 + offset.width
+        let y = point.y - Self.frameSize / 2 + offset.height
+        let c = CGFloat(cos(Self.rotationRadians)), s = CGFloat(sin(Self.rotationRadians))
+        return CGPoint(x: x * c - y * s, y: x * s + y * c)
+    }
+
+    var tip: CGPoint { placed(CGPoint(x: Self.frameSize / 2, y: 0)) }
+    var tail: CGPoint { placed(CGPoint(x: Self.frameSize / 2, y: Self.frameSize * lengthScale)) }
+}
+
 enum PictureInPictureWindowInteraction: Int {
     case settled, tracking, animating
 }

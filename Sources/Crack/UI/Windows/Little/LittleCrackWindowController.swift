@@ -1031,11 +1031,15 @@ final class LittleCrackWindowController: NSWindowController, NSWindowDelegate, @
                  completion: @escaping (Bool) -> Void) {
         let identity = ObjectIdentifier(browser)
         let ticket = closeRequests.ticket(for: identity)
-        guard let id = localID(of: browser), ticket?.tabID == id, let window, !closingWindow else {
+        // Before a quit the page is asked without a close of its own.
+        let quitting = ticket == nil && CrackCEFRuntime.isAskingPagesBeforeTermination()
+        guard let id = localID(of: browser), ticket?.tabID == id || quitting, let window, !closingWindow else {
             completion(false)
             if let ticket { closeRequests.take(ticket)?(false) }
             return
         }
+        // The question has to be seen to be answered.
+        if quitting { window.makeKeyAndOrderFront(nil) }
         let alert = NativeJavaScriptDialogs.confirmationAlert(
             title: isReload ? "Reload this page?" : "Leave this page?",
             message: "Changes you made may not be saved.")

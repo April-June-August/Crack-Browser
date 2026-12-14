@@ -1,0 +1,273 @@
+diff --git a/cef/libcef/browser/chrome/chrome_browser_delegate.cc b/cef/libcef/browser/chrome/chrome_browser_delegate.cc
+--- a/cef/libcef/browser/chrome/chrome_browser_delegate.cc
++++ b/cef/libcef/browser/chrome/chrome_browser_delegate.cc
+@@ -4,8 +4,11 @@
+ 
+ #include "cef/libcef/browser/chrome/chrome_browser_delegate.h"
+ 
++#include <cstdint>
+ #include <memory>
++#include <optional>
+ 
++#include "base/functional/bind.h"
+ #include "cef/libcef/browser/browser_contents_delegate.h"
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/browser_info_manager.h"
+@@ -15,8 +18,10 @@
+ #include "cef/libcef/browser/chrome/chrome_browser_host_impl.h"
+ #include "cef/libcef/browser/chrome/views/chrome_browser_view.h"
+ #include "cef/libcef/browser/chrome/views/chrome_child_window.h"
++#include "cef/libcef/browser/context.h"
+ #include "cef/libcef/browser/devtools/devtools_window_runner.h"
+ #include "cef/libcef/browser/request_context_impl.h"
++#include "cef/libcef/browser/thread_util.h"
+ #include "cef/libcef/browser/views/browser_view_impl.h"
+ #include "cef/libcef/browser/views/window_impl.h"
+ #include "cef/libcef/common/app_manager.h"
+@@ -24,8 +29,13 @@
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/unload_controller.h"
+ #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/global_routing_id.h"
++#include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
+ 
+ ChromeBrowserDelegate::ChromeBrowserDelegate(
+@@ -663,3 +673,232 @@ Browser* BrowserDelegate::CreateDevToolsBrowser(
+ }
+ 
+ }  // namespace cef
++
++// Crack: asking pages before the application quits. Chrome does this in
++// BrowserCloseManager, which then closes the windows and ends the process
++// itself; with CEF the embedder owns the quit, so the same question is asked
++// here and the answer handed to the embedder. Every browser gets
++// UnloadController::RunBeforeUnloadForShutdown in creation order, one browser
++// and one page at a time. A page that agrees is not unloaded or closed: it
++// waits, as it does in Chrome, until every other page has answered. One
++// refusal withdraws the question from all of them and nothing has changed.
++namespace {
++
++using CrackShutdownConfirmationCallback = void (*)(void* context, int proceed);
++
++class CrackShutdownConfirmation {
++ public:
++  static CrackShutdownConfirmation& Get() {
++    static CrackShutdownConfirmation instance;
++    return instance;
++  }
++
++  int Start(CrackShutdownConfirmationCallback callback, void* context) {
++    if (callback_) {
++      return 0;
++    }
++    ++generation_;
++    confirmed_ = false;
++    callback_ = callback;
++    context_ = reinterpret_cast<uintptr_t>(context);
++    const Pass pass = AskBrowsers();
++    if (pass == Pass::kWaiting) {
++      return 1;
++    }
++    callback_ = nullptr;
++    context_ = 0;
++    if (pass == Pass::kRefused) {
++      ResetBrowsers();
++      return -1;
++    }
++    confirmed_ = true;
++    return 2;
++  }
++
++  void Cancel() {
++    ++generation_;
++    callback_ = nullptr;
++    context_ = 0;
++    waiting_ = 0;
++    confirmed_ = false;
++    ResetBrowsers();
++  }
++
++  bool confirmed() const { return confirmed_; }
++
++ private:
++  enum class Pass { kWaiting, kAgreed, kRefused };
++
++  CrackShutdownConfirmation() = default;
++
++  // Asks the browsers that have not answered yet, stopping at the first one
++  // whose pages have to be asked. Browsers that already agreed have nothing
++  // left to run and are passed over.
++  Pass AskBrowsers() {
++    Pass pass = Pass::kAgreed;
++    GlobalBrowserCollection::GetInstance()->ForEach(
++        [this, &pass](BrowserWindowInterface* browser) {
++          UnloadController* controller = UnloadController::From(browser);
++          if (!controller) {
++            return true;
++          }
++          const uint64_t question = ++last_question_;
++          asking_ = question;
++          answer_.reset();
++          const bool started = controller->RunBeforeUnloadForShutdown(
++              /*skip_beforeunload=*/false,
++              base::BindRepeating(&CrackShutdownConfirmation::OnAnswer,
++                                  base::Unretained(this), question));
++          asking_ = 0;
++          if (!started) {
++            return true;
++          }
++          if (!answer_.has_value()) {
++            waiting_ = question;
++            pass = Pass::kWaiting;
++            return false;
++          }
++          if (!*answer_) {
++            pass = Pass::kRefused;
++            return false;
++          }
++          return true;
++        },
++        BrowserCollection::Order::kCreation);
++    return pass;
++  }
++
++  // A browser's answer. The controller keeps the callback and runs it again
++  // with false when the question is withdrawn, so only the answer of the
++  // browser being waited for counts.
++  void OnAnswer(uint64_t question, bool proceed) {
++    if (question == asking_) {
++      answer_ = proceed;
++      return;
++    }
++    if (question != waiting_) {
++      return;
++    }
++    waiting_ = 0;
++    const Pass pass = proceed ? AskBrowsers() : Pass::kRefused;
++    if (pass == Pass::kWaiting) {
++      return;
++    }
++
++    const bool agreed = pass == Pass::kAgreed;
++    CrackShutdownConfirmationCallback callback = callback_;
++    const uintptr_t context = context_;
++    callback_ = nullptr;
++    context_ = 0;
++    confirmed_ = agreed;
++    if (!agreed) {
++      ResetBrowsers();
++    }
++    // The answer arrives inside the page's beforeunload reply. The embedder
++    // closes pages in response, so it hears about it afterwards.
++    CEF_POST_TASK(CEF_UIT,
++                  base::BindOnce(&CrackShutdownConfirmation::Report,
++                                 base::Unretained(this), generation_, callback,
++                                 context, agreed));
++  }
++
++  void Report(uint64_t generation,
++              CrackShutdownConfirmationCallback callback,
++              uintptr_t context,
++              bool agreed) {
++    if (generation == generation_ && callback) {
++      callback(reinterpret_cast<void*>(context), agreed ? 1 : 0);
++    }
++  }
++
++  static void ResetBrowsers() {
++    GlobalBrowserCollection::GetInstance()->ForEach(
++        [](BrowserWindowInterface* browser) {
++          if (UnloadController* controller = UnloadController::From(browser)) {
++            controller->ResetBeforeUnloadForShutdown();
++          }
++          return true;
++        },
++        BrowserCollection::Order::kCreation);
++  }
++
++  CrackShutdownConfirmationCallback callback_ = nullptr;
++  // The embedder's token for its callback; never dereferenced here.
++  uintptr_t context_ = 0;
++  // Changes whenever a question starts or is cancelled.
++  uint64_t generation_ = 0;
++  uint64_t last_question_ = 0;
++  // The question whose RunBeforeUnloadForShutdown call is on the stack, and
++  // the answer it gave before returning.
++  uint64_t asking_ = 0;
++  std::optional<bool> answer_;
++  // The question whose answer is awaited.
++  uint64_t waiting_ = 0;
++  // Every page agreed and none has been closed or released yet.
++  bool confirmed_ = false;
++};
++
++bool CanConfirmShutdown() {
++  return CONTEXT_STATE_VALID() && CEF_CURRENTLY_ON_UIT();
++}
++
++}  // namespace
++
++// Crack: asks the pages whether the application may quit. Returns 1 when
++// pages are being asked: |callback| then runs once on the UI thread, from a
++// task of its own, with 1 after every page agreed or 0 after one refused.
++// Returns 2 when no page has to be asked and -1 when one refused at once;
++// |callback| does not run for either. Returns 0, changing nothing, while an
++// earlier question is unanswered, before CEF is initialized, once it is
++// shutting down and off the UI thread. After 2 or an agreement the embedder
++// closes each browser with cef_crack_shutdown_confirmation_close_browser_v1,
++// or calls cef_crack_shutdown_confirmation_cancel_v1.
++extern "C" CEF_EXPORT int cef_crack_shutdown_confirmation_start_v1(
++    CrackShutdownConfirmationCallback callback,
++    void* context) {
++  if (!callback || !CanConfirmShutdown()) {
++    return 0;
++  }
++  return CrackShutdownConfirmation::Get().Start(callback, context);
++}
++
++// Crack: withdraws the question or the agreement. The pages stay open, the
++// callback of a pending question does not run, and a later question asks the
++// pages again. A dialog that is still open stays open and then decides about
++// its own page only. Returns 0 under the conditions that stop the start call.
++extern "C" CEF_EXPORT int cef_crack_shutdown_confirmation_cancel_v1() {
++  if (!CanConfirmShutdown()) {
++    return 0;
++  }
++  CrackShutdownConfirmation::Get().Cancel();
++  return 1;
++}
++
++// Crack: closes the page of browser |browser_id| after the pages agreed. Its
++// unload handlers run and it closes the way a page does whose beforeunload
++// dialog was just confirmed, so it is not asked again. Returns 1 when the
++// close started. Returns 0, doing nothing, when the pages have not agreed or
++// the browser's window was not part of the question; the embedder then closes
++// the browser with CefBrowserHost::CloseBrowser.
++extern "C" CEF_EXPORT int cef_crack_shutdown_confirmation_close_browser_v1(
++    int browser_id) {
++  if (!CanConfirmShutdown() || !CrackShutdownConfirmation::Get().confirmed()) {
++    return 0;
++  }
++  auto host = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  content::WebContents* web_contents = host ? host->GetWebContents() : nullptr;
++  if (!web_contents) {
++    return 0;
++  }
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents);
++  BrowserWindowInterface* browser =
++      tab ? tab->GetBrowserWindowInterface() : nullptr;
++  const UnloadController* controller =
++      browser ? UnloadController::From(browser) : nullptr;
++  if (!controller || !controller->is_attempting_to_close_browser()) {
++    return 0;
++  }
++  web_contents->ClosePage();
++  return 1;
++}

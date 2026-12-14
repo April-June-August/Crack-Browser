@@ -141,11 +141,36 @@ final class SidebarUIState {
     var splitDropTarget: SplitDropTarget?
     /// Live space swipe, in pages away from the focused space (+ toward the next one);
     /// 0 at rest. The sidebar pages and the window tint follow it (Dia: PageSwipeController).
-    var spaceSwipe: CGFloat = 0
+    var spaceSwipe: CGFloat {
+        get { access(keyPath: \.spaceSwipe); return storedSpaceSwipe }
+        set { storeThenNotify(\.spaceSwipe, changed: newValue != storedSpaceSwipe) { storedSpaceSwipe = newValue } }
+    }
     /// Absolute presentation position in ordinary Space widths. The native
     /// paging controller publishes each frame; selection may already name the
     /// destination while this position is still between pages.
-    var spacePresentationPosition: CGFloat?
+    var spacePresentationPosition: CGFloat? {
+        get { access(keyPath: \.spacePresentationPosition); return storedSpacePresentationPosition }
+        set {
+            storeThenNotify(\.spacePresentationPosition, changed: newValue != storedSpacePresentationPosition) {
+                storedSpacePresentationPosition = newValue
+            }
+        }
+    }
+    @ObservationIgnored private var storedSpaceSwipe: CGFloat = 0
+    @ObservationIgnored private var storedSpacePresentationPosition: CGFloat?
+
+    /// The paging position is stored before its observers are told, unlike an
+    /// ordinary observed property. The paging controller writes it inside a
+    /// transaction without animations. When other changes are still pending,
+    /// SwiftUI updates the sidebar for them while it is being told of this one,
+    /// so a view updated then must already read the new position; otherwise it
+    /// keeps the old one and the sidebar pages stay on the previous Space.
+    private func storeThenNotify<Value>(_ keyPath: KeyPath<SidebarUIState, Value>, changed: Bool,
+                                        store: () -> Void) {
+        guard changed else { return }
+        store()
+        withMutation(keyPath: keyPath) {}
+    }
     /// Programmatic jumps blend their source and destination themes. Physical
     /// tracking clears the source and uses the adjacent presentation pages.
     var spaceThemeTransitionSourceID: UUID?
@@ -388,8 +413,13 @@ struct TabNavState: Equatable {
 @MainActor
 final class SidebarActions {
     var openCommandBar: (CommandBarMode) -> Void = { _ in }
+    /// Closing a tab or a split asks its pages first; see closeWhenPagesAgree.
     var closeTab: (UUID) -> Void = { _ in }
     var closeSplitGroup: (UUID) -> Void = { _ in }
+    /// Ask the pages of these sidebar items whether they may close (a page
+    /// with a beforeunload handler asks the user), then call the closure once
+    /// with the items whose pages all agreed.
+    var closeWhenPagesAgree: ([UUID], @escaping ([UUID]) -> Void) -> Void = { ids, close in close(ids) }
     var goBack: () -> Void = {}
     var goForward: () -> Void = {}
     var reload: () -> Void = {}

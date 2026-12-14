@@ -81,10 +81,14 @@ struct SidebarSplitCommands {
     // MARK: Group close and menu (SplitRow)
 
     func closeGroup() {
-        if closeAction == .closeAndKeepPinned {
-            SidebarNativeCloseAnimation.deselect(from: anchor())
+        // The panes' pages are asked first; the row bounces only when it closes.
+        actions.closeWhenPagesAgree([item.id]) { agreed in
+            guard agreed.contains(item.id) else { return }
+            if closeAction == .closeAndKeepPinned {
+                SidebarNativeCloseAnimation.deselect(from: anchor())
+            }
+            actions.closeSplitGroup(item.id)
         }
-        actions.closeSplitGroup(item.id)
     }
 
     private func shortcut(_ action: String) -> SidebarSplitMenuShortcut? {
@@ -133,7 +137,10 @@ struct SidebarSplitCommands {
         case .duplicate: store.duplicateSidebarItem(item.id)
         case .move(let spaceID): store.moveTab(item.id, toSpace: spaceID)
         case .moveToNewSpace: actions.moveToNewSpace([item.id])
-        case .archive: store.archiveSidebarItem(item.id, reason: .manual)
+        case .archive:
+            actions.closeWhenPagesAgree([item.id]) { agreed in
+                if agreed.contains(item.id) { store.archiveSidebarItem(item.id, reason: .manual) }
+            }
         case .archiveBelow: store.archiveItemsBelow(item.id)
         case .separatePane(let id): store.separateFromSplit(id)
         case .mutePane(let id):
@@ -148,7 +155,10 @@ struct SidebarSplitCommands {
             } else { value = tab.url }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(value, forType: .string)
-        case .archivePane(let id): store.archiveTab(id, reason: .manual)
+        case .archivePane(let id):
+            actions.closeWhenPagesAgree([id]) { agreed in
+                if agreed.contains(id) { store.archiveTab(id, reason: .manual) }
+            }
         }
     }
 }

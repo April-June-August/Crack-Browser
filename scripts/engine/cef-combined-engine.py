@@ -27,6 +27,8 @@ series in one source tree, in this fixed order:
  21. pip-size-limits    engine-patches/cef/pip-size-limits
  22. pip-host           engine-patches/cef/pip-host
  23. open-url-request   engine-patches/cef/open-url-request
+ 24. web-accessibility  engine-patches/cef/web-accessibility
+ 25. shutdown-confirmation engine-patches/cef/shutdown-confirmation
 
 The base series (engine-patches/chromium, the native edit bridge and the media
 series) must already be applied by scripts/engine/build-cef.sh. Each overlay's own
@@ -87,6 +89,12 @@ REQUIRED_EXPORTS = [
     '_cef_crack_open_url_request_take_v1',
     '_cef_crack_open_url_request_load_v1',
     '_cef_crack_open_url_request_discard_v1',
+    '_cef_crack_accessibility_enable_basic_v1',
+    '_cef_crack_accessibility_enable_screen_reader_v1',
+    '_cef_crack_accessibility_disable_v1',
+    '_cef_crack_shutdown_confirmation_start_v1',
+    '_cef_crack_shutdown_confirmation_cancel_v1',
+    '_cef_crack_shutdown_confirmation_close_browser_v1',
 ]
 # Strings that only exist in the framework when the dialog bridge and the
 # native edit state reply are linked.
@@ -186,6 +194,10 @@ def apply(src):
     py('cef-download-abort.py', 'apply', src, '--overlay', 'pip-host')
     print('== apply open-url-request', flush=True)
     py('cef-download-abort.py', 'apply', src, '--overlay', 'open-url-request')
+    print('== apply web-accessibility', flush=True)
+    py('cef-download-abort.py', 'apply', src, '--overlay', 'web-accessibility')
+    print('== apply shutdown-confirmation', flush=True)
+    py('cef-download-abort.py', 'apply', src, '--overlay', 'shutdown-confirmation')
     stamp.write_text(identity)
     verify_source(src)
 
@@ -228,6 +240,8 @@ def verify_source(src):
     py('cef-download-abort.py', 'verify', src, '--overlay', 'pip-size-limits')
     py('cef-download-abort.py', 'verify', src, '--overlay', 'pip-host')
     py('cef-download-abort.py', 'verify', src, '--overlay', 'open-url-request')
+    py('cef-download-abort.py', 'verify', src, '--overlay', 'web-accessibility')
+    py('cef-download-abort.py', 'verify', src, '--overlay', 'shutdown-confirmation')
 
 
 def record(framework, reference):

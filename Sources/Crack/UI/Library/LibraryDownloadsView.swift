@@ -49,9 +49,12 @@ struct LibraryDownloadsView: View {
                         ForEach(sections, id: \.title) { section in
                             LibraryGroupHeading(title: section.title)
                             ForEach(section.entries) { entry in
-                                LibraryDownloadRow(entry: entry, palette: palette, preview: preview, onPreview: {
-                                    preview.show(entry, among: section.entries, downloads: downloads,
-                                                 palette: palette, reduceMotion: reduceMotion)
+                                LibraryDownloadRow(entry: entry, palette: palette, preview: preview,
+                                                   readable: downloads.canReadWithoutAsking(entry), onPreview: {
+                                    downloads.whenReadable(entry) {
+                                        preview.show(entry, among: section.entries, downloads: downloads,
+                                                     palette: palette, reduceMotion: reduceMotion)
+                                    }
                                 }, perform: { downloads.perform($0, on: entry) })
                             }
                         }
@@ -236,6 +239,7 @@ private struct LibraryDownloadRow: View {
     let entry: DownloadEntry
     let palette: SpacePalette
     let preview: LibraryDownloadPreview
+    let readable: Bool
     let onPreview: () -> Void
     let perform: (DownloadEntry.Action) -> Void
     @State private var hovered = false
@@ -269,7 +273,7 @@ private struct LibraryDownloadRow: View {
             if entry.state == .inProgress {
                 DownloadProgressBadge(progress: entry.percent >= 0 ? Double(entry.percent) / 100 : nil)
             } else if available {
-                DownloadFileIcon(file: fileURL, size: 24)
+                DownloadFileIcon(file: fileURL, size: 24, readable: readable)
                     .background(DownloadPreviewAnchor(preview: preview, itemID: entry.id))
             } else {
                 Image(nsImage: NSWorkspace.shared.icon(for: fileType))
@@ -395,7 +399,7 @@ final class LibraryDownloadPreview {
     func show(_ item: DownloadEntry, among section: [DownloadEntry], downloads: DownloadCenter,
               palette: SpacePalette, reduceMotion: Bool, onDismiss: (() -> Void)? = nil) -> Bool {
         guard let owner, let file = item.fileURL, FileManager.default.fileExists(atPath: file.path) else { return false }
-        let items = section.filter { $0.state == .complete && $0.fileExists }
+        let items = section.filter { $0.state == .complete && $0.fileExists && downloads.canReadWithoutAsking($0) }
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return false }
         dismiss()
         let panel = LibraryDownloadPreviewPanel(contentRect: owner.frame, styleMask: .borderless,

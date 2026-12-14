@@ -236,12 +236,14 @@ struct SidebarDownloadBadges: View {
     private func row(_ item: DownloadEntry, expanded: Bool, interactive: Bool) -> some View {
         SidebarDownloadBadgeRow(item: item, center: center, palette: palette, expanded: expanded,
                                 interactive: interactive, preview: preview, onPreview: {
-            previewVisible = preview.show(item, among: items, downloads: center, palette: palette,
-                                          reduceMotion: reduceMotion, onDismiss: {
-                previewVisible = false
+            center.whenReadable(item) {
+                previewVisible = preview.show(item, among: items, downloads: center, palette: palette,
+                                              reduceMotion: reduceMotion, onDismiss: {
+                    previewVisible = false
+                    updateEligibility()
+                })
                 updateEligibility()
-            })
-            updateEligibility()
+            }
         }) {
             compactBadgeID = nil
             visibleBadgeHovered = false
@@ -354,7 +356,8 @@ private struct SidebarDownloadBadgeRow: View {
                 DownloadProgressBadge(progress: item.percent < 0 ? nil : Double(item.percent) / 100)
             }
         } else if item.state == .complete, let file = item.fileURL {
-            SidebarBadgingIconImage(file: file, shadow: palette.baseAssetsShadow)
+            SidebarBadgingIconImage(file: file, shadow: palette.baseAssetsShadow,
+                                    readable: center.canReadWithoutAsking(item))
                 .background {
                     if completeFile != nil { DownloadPreviewAnchor(preview: preview, itemID: item.id) }
                 }

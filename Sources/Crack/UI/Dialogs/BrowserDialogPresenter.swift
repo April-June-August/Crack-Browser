@@ -61,6 +61,7 @@ final class BrowserDialogPresenter {
     private var suspendedParents: Set<ObjectIdentifier> = []
     private let closedParents = NSHashTable<NSWindow>.weakObjects()
     private var closeObservation: NSObjectProtocol?
+    private var reopenObservation: NSObjectProtocol?
 
     init() {
         // Keep observing when a parent temporarily has no native requests.
@@ -76,10 +77,19 @@ final class BrowserDialogPresenter {
                     self.cancelAll(for: parent)
                 }
             }
+        // Settings keeps its closed window and shows it again later.
+        reopenObservation = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, let parent = notification.object as? NSWindow else { return }
+                    self.closedParents.remove(parent)
+                }
+            }
     }
 
     deinit {
         if let closeObservation { NotificationCenter.default.removeObserver(closeObservation) }
+        if let reopenObservation { NotificationCenter.default.removeObserver(reopenObservation) }
     }
 
     @discardableResult

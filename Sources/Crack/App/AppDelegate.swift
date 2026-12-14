@@ -36,6 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var toastCoordinators: [ObjectIdentifier: CrackToastCoordinator] = [:]
     private weak var settingsStoreOwner: SidebarStore?
     private var isRelaunching = false
+    /// Starts Crack again once this process is gone; stopped when a page refuses the quit.
+    private var relaunchWatcher: Process?
+    /// Every page that prompts before it is left has agreed to the quit under way.
+    private var pagesAgreedToQuit = false
     /// Arc's pending quit sheet.
     private var quitDialog: BrowserDialogToken?
     /// The "Downloads in progress" sheet answered from applicationShouldTerminate:.
@@ -79,7 +83,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
         }
         NSApp.setActivationPolicy(.regular)
+        AppIconStore.shared.applyAtLaunch()
         installURLEventHandler()
+        downloads.askUser = { [weak self] question, answer in
+            guard let self else { answer(nil); return }
+            self.presentFolderQuestion(question, answer: answer)
+        }
         buildMenus()
         contextMenuAppearance = ContextMenuAppearance { [weak self] window in
             let theme = self?.mainController(for: window)?.store.focusedSpace.theme
@@ -217,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { _ = ensureMainWindow(); return }
         isRelaunching = true
+        relaunchWatcher = p
         NSApp.terminate(nil)
     }
 
@@ -248,22 +258,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// sheet decides: Close continues the termination, Keep browsing cancels it. Every
     /// other quit goes straight on; the "Warn before quitting" sheet belongs to the Quit
     /// command (userQuitApp), not to this path.
+    /// Then the pages that prompt before they are left are asked, one at a time; one
+    /// refusal cancels the quit and nothing has been closed or saved for it.
     /// Crack adaptations: Arc answers .terminateLater and replies later, but CrackCEF's
     /// NSApplication terminate: (CrackCEF.mm) quits on anything except Cancel, so Crack
-    /// cancels and, after Close, starts the termination again. An engine relaunch skips
-    /// the sheet (Arc's relaunch-with-downloads branch belongs to its auto updater).
+    /// cancels and, after Close or the pages' agreement, starts the termination again.
+    /// An engine relaunch skips the downloads sheet (Arc's relaunch-with-downloads
+    /// branch belongs to its auto updater).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Closing the browsers reaches terminate: again; the approved quit goes on.
         if isQuitting { return .terminateNow }
         if downloadsDialog != nil { return .terminateCancel }
-        let confirmed = downloadsCloseConfirmed
-        downloadsCloseConfirmed = false
-        if !isRelaunching, !confirmed, downloads.hasDownloadsInProgress, let window = quitDialogWindow() {
-            presentDownloadsDialog(on: window)
-            return .terminateCancel
+        // A quit that is waiting for its pages is not started again.
+        if CrackCEFRuntime.isAskingPagesBeforeTermination() { return .terminateCancel }
+        let pagesAgreed = pagesAgreedToQuit
+        pagesAgreedToQuit = false
+        if !pagesAgreed {
+            let confirmed = downloadsCloseConfirmed
+            downloadsCloseConfirmed = false
+            if !isRelaunching, !confirmed, downloads.hasDownloadsInProgress, let window = quitDialogWindow() {
+                presentDownloadsDialog(on: window)
+                return .terminateCancel
+            }
+            if askPagesBeforeQuitting() { return .terminateCancel }
         }
         prepareForTermination()
         return .terminateNow
+    }
+
+    /// True while pages are being asked; their agreement starts the termination again.
+    private func askPagesBeforeQuitting() -> Bool {
+        CrackCEFRuntime.askPagesBeforeTermination { [weak self] proceed in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard proceed else {
+                    // Nothing was closed. A relaunch that was refused is off as well.
+                    self.relaunchWatcher?.terminate()
+                    self.relaunchWatcher = nil
+                    self.isRelaunching = false
+                    return
+                }
+                self.pagesAgreedToQuit = true
+                NSApp.terminate(nil)
+                // Something else stopped the quit: the pages stay and are asked again.
+                if !self.isQuitting {
+                    self.pagesAgreedToQuit = false
+                    CrackCEFRuntime.cancelTerminationConfirmation()
+                }
+            }
+        }
     }
 
     private func prepareForTermination() {
@@ -294,6 +337,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// no quit sheet yet, ask first. Otherwise (on the next main-queue turn) end a
     /// pending quit sheet, so a second ⌘Q quits, and terminate.
     func userQuitApp() {
+        // The quit is already under way and waiting for a page's answer.
+        if CrackCEFRuntime.isAskingPagesBeforeTermination() { return }
         if store.settings.warnBeforeQuitting, quitDialog == nil, !isRelaunching, let window = quitDialogWindow() {
             presentQuitDialog(on: window)
             return
@@ -333,6 +378,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         return browser(NSApp.keyWindow) ?? browser(NSApp.mainWindow)
             ?? NSApp.orderedWindows.first { browserWindows.contains(ObjectIdentifier($0)) }
+    }
+
+    /// Explains a folder permission on the Settings window when a switch there
+    /// asked, otherwise on a browser window. Without a window nothing is asked.
+    private func presentFolderQuestion(_ question: DownloadFolderQuestion, answer: @escaping @MainActor (Bool?) -> Void) {
+        guard let window = question.fromSettings ? settingsWindow : quitDialogWindow() else { answer(nil); return }
+        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Crack"
+        let configuration = BrowserDialogConfiguration.folderAccess(question, appName: appName,
+                                                                    appIcon: NSApp.applicationIconImage)
+        BrowserDialogPresenter.shared.presentWithOutcome(configuration, for: window) { response, dismissed in
+            answer(dismissed ? nil : response == .primary)
+        }
     }
 
     /// `activates` is for URLs forwarded by another Crack process, which the
@@ -747,7 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return !main.isIncognito && ui.spaceCreationSession == nil && store.canArchiveSpace(store.focusedSpaceID)
         case "nextSpace", "previousSpace": return !main.isIncognito && store.spaceOrder.count > 1 && ui.spaceCreationSession == nil
         case "manageSpaces": return !main.isIncognito && store.spaceOrder.count > 1
-        case "viewArchive", "viewArchivedSpaces", "openLibrary", "viewDownloads", "importData", "manageExtensions", "addExtension": return !main.isIncognito
+        case "viewHistory", "viewArchive", "viewArchivedSpaces", "openLibrary", "viewDownloads", "importData", "manageExtensions", "addExtension": return !main.isIncognito
         case "newBoost", "editBoost", "viewBoosts", "newBoostInSiteControlCenter", "editBoostInSiteControlCenter":
             return main.isBoostCommandEnabled(id)
         case "runExtension": return !main.isIncognito && content.canOperatePage
@@ -1194,6 +1251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if let b = main.currentBrowser { b.hasDevTools ? b.closeDevTools() : b.showDevTools() }
         case "jsConsole": main.currentBrowser?.toggleDevToolsPanel("console")
         case "inspectElement": main.currentBrowser?.toggleInspectElement()
+        // Arc: View History opens the history page in a new tab.
+        case "viewHistory": main.store.createTab(url: "chrome://history", select: true)
         case "viewArchive": main.showLibrary(section: .archive, toggle: true)
         case "openLibrary": main.toggleLibrary()
         case "manageSpaces": main.showLibrary(section: .spaces, toggle: true)
@@ -1491,7 +1550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     self.resolveMainWindow(ownerStore: context, privateSessionID: privateSessionID)
                         .openProfileSettingsPage("chrome://settings/content/notifications", profileID: profileID)
                 })
-            let controller = SettingsWindowController(store: context, bindings: bindings, actions: actions)
+            let controller = SettingsWindowController(store: context, bindings: bindings, downloads: downloads, actions: actions)
             settingsController = controller; settingsWindow = controller.window; settingsStoreOwner = context
         }
         if let pane { settingsController?.showPane(pane) }
@@ -1650,7 +1709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         menubar.addItem(submenu: tabs, title: "Tabs")
 
         let archive = NSMenu(title: "Archive")
-        archive.addItem(item("goBack")); archive.addItem(item("goForward")); archive.addItem(item("viewArchive"))
+        archive.addItem(item("goBack")); archive.addItem(item("goForward"))
         // Arc's MainMenu.nib registers the arrow-key variants separately with
         // website-first priority, NSIsHidden=true and NSKEAllowedWhenHidden=true.
         for id in ["goBack_Alternate", "goForward_Alternate"] {
@@ -1659,6 +1718,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             alternate.allowsKeyEquivalentWhenHidden = true
             archive.addItem(alternate)
         }
+        // Arc: a separator, then View History, View Archive and Clear Archive.
+        // View Archive is titled View Archived Tabs here.
+        archive.addItem(.separator())
+        archive.addItem(item("viewHistory")); archive.addItem(item("viewArchive"))
         menubar.addItem(submenu: archive, title: "Archive")
 
         // Dia: Extensions sits just before Window.

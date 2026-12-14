@@ -1,25 +1,25 @@
 {
   "schema": 1,
-  "release": "engine-156.0.34-1",
-  "url": "https://github.com/April-June-August/Crack-Browser/releases/download/engine-156.0.34-1/",
+  "release": "engine-156.0.34-2",
+  "url": "https://github.com/April-June-August/Crack-Browser/releases/download/engine-156.0.34-2/",
   "cef_version": "156.0.34+g69a489b+chromium-156.0.8078.129",
   "architecture": "macosarm64",
   "patch_key": "0135e763f67056ef5feb330a2f84caf33b991fee42d2a25bb5aabf375bf2a701",
-  "overlay_inputs_sha256": "44f22402c4ba0995e3b015b66d0ca4987c4eb723eb4be05260ba4bcf579cbfbc",
+  "overlay_inputs_sha256": "152ab4b784ee6977181b6596b311c33b61658aae1741e5bdecc821ff35736e5d",
   "base": {
     "asset": "crack-engine-base-156.0.34-g69a489b-chromium-156.0.8078.129-macosarm64.tar.bz2",
-    "sha256": "2d0ef827321d0588ae5e65b696b6661c413128aaae817334c65f362cc2a698eb",
-    "size": 135701153,
+    "sha256": "da4ccb642eab1bb214605db6e95e8b97a1509282a1eb2c98a1a4e5472151a2f4",
+    "size": 135703881,
     "manifest_asset": "crack-engine-base-156.0.34-g69a489b-chromium-156.0.8078.129-macosarm64.tar.bz2.cra-engine.json",
-    "manifest_sha256": "1c1f3c06976dd7663131b94f92fa8bdb0c7d7ea4b5fa63f8e1f44564ef1a3ce9",
+    "manifest_sha256": "0a91021fed2186b0aa1c198febada2943d4ae955801a17df238066850a49ac5d",
     "manifest_size": 173024
   },
   "combined": {
     "asset": "crack-engine-combined-156.0.34-g69a489b-chromium-156.0.8078.129-macosarm64.zip",
-    "sha256": "dbfd6ee7b9814ceea33c7d95c6bd9c095f4be66042817e25fed8a86c37a44215",
-    "size": 148695493,
-    "tree_sha256": "e4a086921a16703653590ba92d815582752f18e70113062c97f6b0511f5e850d",
-    "framework_sha256": "2e7e2e374e3adc9a898e2c875c26b48d4c3a3b0206e5cddd37fdb923783e878b",
-    "uuid": "4C4C449E-5555-3144-A183-1D025507AC43"
+    "sha256": "ae36c8a38f58908a592ebe2f6e02e702b23edf35f1fd956d0e30866de6bf8387",
+    "size": 148688052,
+    "tree_sha256": "ae82ee9a6ca95bb397459e7e798f8e9efa83b7a1728d9f9ca706d20ec61beadd",
+    "framework_sha256": "242574bbf2ecad0fcee49b2c682e96fdb148d2806b9139a7919a1f23d7eb1562",
+    "uuid": "4C4C44E8-5555-3144-A1E9-10CFD5704C7D"
   }
 }

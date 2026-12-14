@@ -282,7 +282,7 @@ final class KeyBindingRegistry {
         "focusNextSpace": "nextSpace", "focusPreviousSpace": "previousSpace",
         "selectNextTab": "nextTab", "selectPreviousTab": "previousTab", "cycleNextTab": "recentTab",
         "cyclePreviousTab": "recentTabBackward",
-        "rename": "renameTab", "duplicate": "duplicateTab", "viewHistory": "viewArchive",
+        "rename": "renameTab", "duplicate": "duplicateTab",
         "openSpaceManager": "manageSpaces", "viewLibrary": "openLibrary",
         "openTabIn": "promoteLittleWindow", "quitArc": "quitApp", "hideArc": "hideApp",
         "minimize": "minimizeWindow", "viewPreferences": "settings"
@@ -316,8 +316,8 @@ final class KeyBindingRegistry {
         for binding in stored.userOverrides {
             let arcID = binding.action.identifier
             let id = Self.arcToCrack[arcID] ?? arcID
-            // A Crack ID that differs from its Arc ID is not also an Arc alias.
-            // For example Arc viewArchive must not import as Crack's history.
+            // A Crack ID that differs from its Arc ID is not also an Arc alias:
+            // an Arc entry spelled like such a Crack ID is a different action.
             guard Self.crackToArc[id].map({ $0 == arcID }) ?? true,
                   let original = Self.defaults.first(where: { $0.id == id }) else {
                 unsupported.insert(arcID); continue
@@ -566,7 +566,10 @@ final class KeyBindingRegistry {
             KeyAction(id: "goBack_Alternate", name: "Go Back", section: .archive, shortcuts: [Shortcut(Shortcut.left, cmd)], inCommandBar: false),
             KeyAction(id: "goForward", name: "Go Forward", section: .archive, shortcuts: [Shortcut("]", cmd)]),
             KeyAction(id: "goForward_Alternate", name: "Go Forward", section: .archive, shortcuts: [Shortcut(Shortcut.right, cmd)], inCommandBar: false),
-            KeyAction(id: "viewArchive", name: "View History", section: .archive, shortcuts: [Shortcut("y", cmd)], triggers: ["archive", "history", "closed tabs"]),
+            // Arc: Archive ▸ View History ⌘Y opens the browser history page in a new
+            // tab, and View Archive opens the Library's Archived Tabs.
+            KeyAction(id: "viewHistory", name: "View History", section: .archive, shortcuts: [Shortcut("y", cmd)], triggers: ["history", "show history"]),
+            KeyAction(id: "viewArchive", name: "View Archived Tabs", section: .archive, shortcuts: [], triggers: ["archive", "archived tabs", "closed tabs"]),
             // Window
             KeyAction(id: "manageSpaces", name: "Manage Spaces…", section: .spaces, shortcuts: [], triggers: ["manage spaces", "spaces", "profiles"]),
             KeyAction(id: "openLibrary", name: "View Library", section: .window, shortcuts: [Shortcut("l", cmdShift)], triggers: ["library"]),

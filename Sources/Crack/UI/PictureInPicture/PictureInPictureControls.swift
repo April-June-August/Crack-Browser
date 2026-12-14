@@ -182,21 +182,24 @@ private struct PictureInPictureControlsSurface: View {
                             .arcTooltip("Back to Tab", allowsNonKeyWindow: true)
                             .accessibilityLabel("Back to Tab")
                             .pipControlRect("backToTab")
-                        Spacer(minLength: 0)
+                        Spacer()
                     }
                     .padding(.leading, size.edgePadding)
                     .padding(.top, size.edgePadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
+                    // As in Arc, the three groups of the top row are laid out
+                    // independently: the source is centered in the panel
+                    // whatever the width of Minimize and Close, and they can
+                    // overlap in a narrow panel.
                     if let origin = state.originHost {
                         HStack {
-                            Spacer(minLength: 0)
-                            Button { actions?.backToTab() } label: {
-                                Text(origin).frame(height: 26)
-                            }
-                            .buttonStyle(.plain)
-                            .pipControlRect("origin")
-                            Spacer(minLength: 0)
+                            Spacer()
+                            Text(origin).frame(height: 26)
+                                .onTapGesture { actions?.backToTab() }
+                                .accessibilityAddTraits(.isButton)
+                                .pipControlRect("origin")
+                            Spacer()
                         }
                         .padding(.horizontal, size.edgePadding)
                         .padding(.top, size.edgePadding)
@@ -205,7 +208,7 @@ private struct PictureInPictureControlsSurface: View {
 
                     if state.closeEnabled {
                         HStack {
-                            Spacer(minLength: 0)
+                            Spacer()
                             HStack(spacing: 8) {
                             if state.minimizeEnabled {
                                 Button { actions?.minimize?() } label: {
@@ -441,11 +444,14 @@ private struct PiPBackToTabStyle: ButtonStyle {
     @State private var hovered = false
     func makeBody(configuration: Configuration) -> some View {
         HStack {
-            PiPAnimatedArrow(lengthScale: hovered ? 1.2 : 0.8, headWidth: 0.4, headHeight: 0.4)
+            let pose = PictureInPictureBackArrowPose(hovered: hovered)
+            PiPAnimatedArrow(lengthScale: pose.lengthScale,
+                headWidth: PictureInPictureBackArrowPose.headFraction,
+                headHeight: PictureInPictureBackArrowPose.headFraction)
                 .stroke(style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .miter))
-                .frame(width: 12, height: 12)
-                .offset(x: hovered ? -2 : 2, y: -2)
-                .rotationEffect(.degrees(-45))
+                .frame(width: PictureInPictureBackArrowPose.frameSize, height: PictureInPictureBackArrowPose.frameSize)
+                .offset(pose.offset)
+                .rotationEffect(.radians(PictureInPictureBackArrowPose.rotationRadians))
             if size.backShowsTitle { Text("Back to Tab").kerning(0.1) }
         }
         .font(.system(size: 12, weight: .medium))

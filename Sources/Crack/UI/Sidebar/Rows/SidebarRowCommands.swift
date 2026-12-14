@@ -127,21 +127,24 @@ struct SidebarTabCommands {
     }
 
     func closeTabs(_ ids: [UUID], fromHoverButton: Bool = false) {
-        // The open tab goes last so closing it doesn't hop through tabs about to close.
-        let open = store.selectedTabID.map { ui.selectionRowID(for: $0, in: store) }
-        let ordered = ids.filter { $0 != open } + ids.filter { $0 == open }
-        if fromHoverButton && closeAction == .closeAndKeepPinned {
-            SidebarNativeCloseAnimation.deselect(from: anchor())
+        // The pages are asked first. Only the rows whose pages agreed close.
+        actions.closeWhenPagesAgree(ids) { agreed in
+            // The open tab goes last so closing it doesn't hop through tabs about to close.
+            let open = store.selectedTabID.map { ui.selectionRowID(for: $0, in: store) }
+            let ordered = agreed.filter { $0 != open } + agreed.filter { $0 == open }
+            if fromHoverButton && closeAction == .closeAndKeepPinned && !agreed.isEmpty {
+                SidebarNativeCloseAnimation.deselect(from: anchor())
+            }
+            for id in ordered {
+                // A picked split row closes as its group (the split cell's own control).
+                if store.item(id)?.isSplit == true { actions.closeSplitGroup(id) }
+                else if fromHoverButton && store.sidebarCloseAction(for: id) == .archive { store.archiveTab(id, reason: .manual) }
+                else { actions.closeTab(id) }
+            }
+            ui.multiSelection.subtract(ids)
+            // A lone remaining pick (for example a folder) is not a selection.
+            if ui.multiSelection.count < 2, !ui.multiSelection.isEmpty { ui.multiSelection = [] }
         }
-        for id in ordered {
-            // A picked split row closes as its group (the split cell's own control).
-            if store.item(id)?.isSplit == true { actions.closeSplitGroup(id) }
-            else if fromHoverButton && store.sidebarCloseAction(for: id) == .archive { store.archiveTab(id, reason: .manual) }
-            else { actions.closeTab(id) }
-        }
-        ui.multiSelection.subtract(ids)
-        // A lone remaining pick (for example a folder) is not a selection.
-        if ui.multiSelection.count < 2, !ui.multiSelection.isEmpty { ui.multiSelection = [] }
     }
 
     func makeContextMenu() -> NSMenu? {

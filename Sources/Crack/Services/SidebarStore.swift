@@ -685,6 +685,7 @@ final class SidebarStore {
         if let source, source.content === content {
             result.expandedItems = source.prefs.expandedItems
             result.collapsedPinnedSpaces = source.prefs.collapsedPinnedSpaces
+            result.peekedPinnedItems = source.prefs.peekedPinnedItems
         } else {
             result.collapsedPinnedSpaces = shared.collapsedPinnedSpaces
         }
@@ -1371,8 +1372,29 @@ final class SidebarStore {
     /// pinned item holding the open tab stays.
     func listedPinnedItems(in space: Space) -> [SidebarItem] {
         guard isPinnedCollapsed(space.id) else { return children(of: space.pinnedContainerID) }
-        let selected = selectedTabID(in: space.id).flatMap { splitContaining($0) ?? item($0) }
-        return selected.flatMap { rootContainer(of: $0.id) == .pinned(spaceID: space.id) ? [$0] : nil } ?? []
+        func row(_ id: UUID) -> SidebarItem? {
+            let item = splitContaining(id) ?? item(id)
+            return item.flatMap { rootContainer(of: $0.id) == .pinned(spaceID: space.id) ? $0 : nil }
+        }
+        let selected = selectedTabID(in: space.id).flatMap(row)
+        let peeked = prefs.peekedPinnedItems[space.id] ?? []
+        guard !peeked.isEmpty else { return selected.map { [$0] } ?? [] }
+        var seen = Set<UUID>()
+        return ([selected] + peeked.map(row)).compactMap { $0 }.filter { seen.insert($0.id).inserted }
+            .map { (row: $0, path: sidebarPath(of: $0.id)) }
+            .sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.row)
+    }
+
+    /// An item's position in each of its ancestors, outermost first. Comparing
+    /// paths gives the order of the fully expanded sidebar.
+    private func sidebarPath(of id: UUID) -> [Int] {
+        var path: [Int] = [], current = id
+        while path.count < 64, let parent = items[current]?.parentID,
+              let index = items[parent]?.children.firstIndex(of: current) {
+            path.append(index)
+            current = parent
+        }
+        return path.reversed()
     }
 
     /// Favorites + pinned + today for a space, in sidebar order. This is what
@@ -2410,6 +2432,9 @@ final class SidebarStore {
         return tab
     }
 
+    /// The most panes a split can hold.
+    static let maximumSplitPanes = 4
+
     /// Sidebar combine on an existing group uses the same native 103/104
     /// move-original path as combining two standalone rows. Bind Crack's live
     /// selection to the resulting pane after membership changes, in one undo.
@@ -2417,7 +2442,7 @@ final class SidebarStore {
     func addSidebarTabToSplit(_ splitID: UUID, tabID: UUID, leading: Bool) -> Bool {
         guard let split = items[splitID], split.isSplit,
               items[tabID]?.isTab == true,
-              !split.children.contains(tabID), split.children.count < 4 else { return false }
+              !split.children.contains(tabID), split.children.count < Self.maximumSplitPanes else { return false }
         return withSplitCreationUndo {
             addToSplit(splitID, tabID: tabID, at: leading ? 0 : split.children.count,
                        moveFromOriginalLocation: true)
@@ -2902,7 +2927,10 @@ final class SidebarStore {
 
     /// Selecting a hidden descendant peeks the row from its first collapsed
     /// ancestor. Already peeked siblings remain until that folder is collapsed.
-    func revealTabInSidebar(_ id: UUID, requestScroll: Bool = true) {
+    /// `besideSiblings` lists a tab of a nested folder next to its nearest
+    /// peeked sibling instead of after every other peeked row, and expands the
+    /// folder only when each of its own children is peeked.
+    func revealTabInSidebar(_ id: UUID, requestScroll: Bool = true, besideSiblings: Bool = false) {
         guard items[id]?.isTab == true, let sid = spaceID(ofItem: id), !isFavorite(id) else { return }
         let rowID = splitContaining(id)?.id ?? id
         var ancestors: [UUID] = []
@@ -2916,9 +2944,22 @@ final class SidebarStore {
         if let folder = ancestors.reversed().first(where: { !isFullyExpanded($0) }) {
             var revealed: [UUID]
             if case .peeked(let ids)? = prefs.expandedItems[folder] { revealed = ids } else { revealed = [] }
-            if !revealed.contains(rowID) { revealed.append(rowID) }
+            if !revealed.contains(rowID) {
+                var index = revealed.count
+                if besideSiblings, let siblings = items[rowID]?.parentID.flatMap({ items[$0]?.children }),
+                   let own = siblings.firstIndex(of: rowID) {
+                    if let previous = siblings[..<own].reversed().lazy.compactMap({ revealed.firstIndex(of: $0) }).first {
+                        index = previous + 1
+                    } else if let next = siblings[own...].lazy.compactMap({ revealed.firstIndex(of: $0) }).first {
+                        index = next
+                    }
+                }
+                revealed.insert(rowID, at: index)
+            }
             // Promote to expanded when the ordered peek count equals the child count.
-            prefs.expandedItems[folder] = revealed.count == items[folder]?.children.count ? .expanded : .peeked(revealed)
+            let children = items[folder]?.children ?? []
+            let showsAll = besideSiblings ? Set(children).isSubset(of: revealed) : revealed.count == children.count
+            prefs.expandedItems[folder] = showsAll ? .expanded : .peeked(revealed)
         }
         if requestScroll { sidebarScrollToItemRequest = SidebarScrollToItemRequest(itemID: rowID, spaceID: sid) }
     }
@@ -2935,6 +2976,23 @@ final class SidebarStore {
                 guard let tabID, let sid = self.spaceID(ofItem: tabID),
                       !self.listedTabIDs(in: sid).contains(tabID) else { continue }
                 self.revealTabInSidebar(tabID, requestScroll: false)
+            }
+        }
+    }
+
+    /// External content dropped next to a row that stays visible in a closed
+    /// folder or a collapsed pinned section: show the new tabs there too. Only
+    /// these tabs appear, nothing else expands, and the selection stays.
+    func revealExternallyDroppedTabs(_ ids: [UUID]) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            for id in ids {
+                guard self.items[id]?.isTab == true, let sid = self.spaceID(ofItem: id),
+                      !self.listedTabIDs(in: sid).contains(id) else { continue }
+                self.revealTabInSidebar(id, requestScroll: false, besideSiblings: true)
+                if self.isPinnedCollapsed(sid), self.rootContainer(of: id) == .pinned(spaceID: sid) {
+                    self.prefs.peekedPinnedItems[sid, default: []].append(id)
+                }
             }
         }
     }
@@ -3022,11 +3080,14 @@ final class SidebarStore {
     /// Arc's spacesWithCollapsedPinnedSections: clicking the space name hides its pinned tabs.
     func isPinnedCollapsed(_ spaceID: UUID) -> Bool { prefs.collapsedPinnedSpaces.contains(spaceID) }
     func togglePinnedCollapsed(_ spaceID: UUID) {
-        if prefs.collapsedPinnedSpaces.remove(spaceID) == nil { prefs.collapsedPinnedSpaces.insert(spaceID) }
+        var updated = prefs
+        if updated.collapsedPinnedSpaces.remove(spaceID) == nil { updated.collapsedPinnedSpaces.insert(spaceID) }
+        updated.peekedPinnedItems[spaceID] = nil
+        prefs = updated
     }
 
     /// The pinned section's expansion: expanded 0, collapsed 1, peeked 2. Crack
-    /// represents the peek as the pinned row listedPinnedItems keeps while
+    /// represents the peek as the pinned rows listedPinnedItems keeps while
     /// collapsed.
     enum PinnedSectionExpansionState { case expanded, collapsed, peeked }
 
@@ -3622,6 +3683,7 @@ final class SidebarStore {
         var updated = prefs
         updated.selectedTabPerSpace[id] = nil
         updated.collapsedPinnedSpaces.remove(id)
+        updated.peekedPinnedItems[id] = nil
         updated.expandedItems = updated.expandedItems.filter { !owned.contains($0.key) }
         updated.referrerPool.subtract(owned)
         if updated != prefs { prefs = updated }

@@ -61,7 +61,7 @@ struct SidebarListLayout: Equatable {
     /// performance adaptation, not Arc behavior: the result is identical to
     /// `init` and keyed by everything `init` reads (items generation, the
     /// expansion and pinned-collapse preferences, the collapsed-pinned
-    /// selection and the dragged items). An unchanged layout keeps its row
+    /// selection and peeked tabs, and the dragged items). An unchanged layout keeps its row
     /// array storage, so Equatable comparison of it is constant time.
     @MainActor static func cached(space: Space, store: SidebarStore, draggedItemIDs: [UUID] = []) -> SidebarListLayout {
         SidebarListLayoutCache.layout(space: space, store: store, draggedItemIDs: draggedItemIDs).layout
@@ -104,6 +104,7 @@ struct SidebarListLayout: Equatable {
         let expanded: [UUID: SidebarItemExpansionState]
         let pinnedCollapsed: Bool
         let collapsedSelection: UUID?
+        let collapsedPeeks: [UUID]
         let draggedItemIDs: [UUID]
     }
     /// `serial` changes whenever the layout is recomputed, so a native list
@@ -128,12 +129,13 @@ struct SidebarListLayout: Equatable {
         let expanded = store.prefs.expandedItems
         let pinnedCollapsed = store.isPinnedCollapsed(space.id)
         let collapsedSelection = pinnedCollapsed ? store.selectedTabID(in: space.id) : nil
+        let collapsedPeeks = pinnedCollapsed ? store.prefs.peekedPinnedItems[space.id] ?? [] : []
         _ = store.items
         guard let generation = store.quiescentItemGeneration else {
             return compute(space: space, store: store, draggedItemIDs: draggedItemIDs, key: nil)
         }
         let key = Key(itemGeneration: generation, expanded: expanded, pinnedCollapsed: pinnedCollapsed,
-                      collapsedSelection: collapsedSelection, draggedItemIDs: draggedItemIDs)
+                      collapsedSelection: collapsedSelection, collapsedPeeks: collapsedPeeks, draggedItemIDs: draggedItemIDs)
         let id = ObjectIdentifier(store)
         let table: Table
         if let existing = tables[id], existing.store === store {
@@ -155,7 +157,7 @@ struct SidebarListLayout: Equatable {
         let layout = SidebarListLayout(space: space, store: store, draggedItemIDs: draggedItemIDs)
         // An uncached (mid-write) layout gets a serial no later read matches.
         return Entry(key: key ?? Key(itemGeneration: -1, expanded: [:], pinnedCollapsed: false,
-                                     collapsedSelection: nil, draggedItemIDs: []),
+                                     collapsedSelection: nil, collapsedPeeks: [], draggedItemIDs: []),
                      layout: layout, serial: key == nil ? -nextSerial : nextSerial)
     }
 }

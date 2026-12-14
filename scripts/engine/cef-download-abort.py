@@ -40,6 +40,10 @@ Picture in Picture window to the embedder (see its README.md).
 window instead of opening Chrome's (see its README.md).
 `--overlay open-url-request` lets the embedder load a new-contents request
 with its body into a browser of its own (see its README.md).
+`--overlay web-accessibility` lets the embedder turn on accessibility for the
+web contents of the whole process (see its README.md).
+`--overlay shutdown-confirmation` lets the embedder ask the pages before the
+application quits (see its README.md).
 """
 import argparse
 import hashlib
@@ -51,7 +55,8 @@ ROOT = Path(__file__).resolve().parents[2]
 OVERLAYS = ('download-abort', 'download-temporary', 'pane-host', 'form-history', 'effects',
             'uninstall-source', 'extension-popup', 'web-fullscreen', 'key-event-ack',
             'native-edit-state', 'page-backdrop', 'permission-element', 'media-capture',
-            'external-protocol-launch', 'pip-size-limits', 'pip-host', 'open-url-request')
+            'external-protocol-launch', 'pip-size-limits', 'pip-host', 'open-url-request',
+            'web-accessibility', 'shutdown-confirmation')
 OVERLAY = ROOT / 'engine-patches/cef/download-abort'
 
 

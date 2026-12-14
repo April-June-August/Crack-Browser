@@ -595,6 +595,21 @@ NS_SWIFT_UI_ACTOR
 + (void)runMessageLoop;
 + (void)quitMessageLoop;
 + (void)shutdown;
+/// Asks the pages that prompt before they are left whether the application may
+/// quit, one page at a time, through each browser's
+/// browser:requestsBeforeUnloadConfirmation:completion:. Returns NO when no
+/// page has to be asked: the quit can go on at once and `completion` is not
+/// called. Returns YES while pages are being asked; `completion` then receives
+/// YES once every page agreed, or NO as soon as one refused, and no page was
+/// closed either way. After the pages agreed, close them with
+/// closeAllBrowsersAndQuit or call cancelTerminationConfirmation.
++ (BOOL)askPagesBeforeTermination:(void (^)(BOOL proceed))completion
+    NS_SWIFT_NAME(askPagesBeforeTermination(_:));
+/// YES from askPagesBeforeTermination: returning YES until its completion.
++ (BOOL)isAskingPagesBeforeTermination;
+/// Withdraws the question, or the pages' agreement: they stay open and are
+/// asked again by the next quit.
++ (void)cancelTerminationConfirmation;
 /// Closes every browser, then quits the message loop once they are gone.
 + (void)closeAllBrowsersAndQuit;
 + (NSInteger)liveBrowserCount;

@@ -22,7 +22,7 @@ ROOT="$PWD"
 source "$ROOT/scripts/local-env.sh"
 CONFIG="${1:-release}"
 # The release version, shared by the app and the release zip name.
-VERSION="${CRACK_VERSION:-2026.12.1}"
+VERSION="${CRACK_VERSION:-2026.12.2}"
 # UTC, so the build number does not reveal the builder's time zone.
 BUILD_NUMBER="${CRACK_BUILD:-$(date -u +%Y%m%d%H%M)}"
 
@@ -152,6 +152,8 @@ sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUMBER/" resources/Info.
 echo -n "APPL????" > "$APP/Contents/PkgInfo"
 [ -f resources/Crack.sdef ] && cp resources/Crack.sdef "$APP/Contents/Resources/Crack.sdef"
 cp resources/AppIcon.icns resources/Assets.car "$APP/Contents/Resources/"
+# The Dock tile plug-in and the icon bundles behind Settings > Icon.
+scripts/release/bundle-app-icons.sh "$APP" "$VERSION" "$BUILD_NUMBER"
 [ -d resources/web ] && cp -R resources/web "$APP/Contents/Resources/web"
 [ -d resources/brand ] && cp -R resources/brand "$APP/Contents/Resources/brand"
 [ -d resources/browsers ] && cp -R resources/browsers "$APP/Contents/Resources/browsers"
@@ -215,6 +217,7 @@ for h in "$APP"/Contents/Frameworks/*.app; do
   esac
   sign "$h" "$entitlements"
 done
+sign "$APP/Contents/PlugIns/CrackDockTilePlugIn.plugin"
 sign "$APP" "$ROOT/resources/Crack.entitlements"
 
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister

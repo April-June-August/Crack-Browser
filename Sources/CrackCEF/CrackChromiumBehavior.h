@@ -10,9 +10,18 @@ namespace crack_behavior {
 // the ordinary navigation history.
 inline constexpr std::string_view kArcBrowserDefaults[] = {"BackForwardCache"};
 
+// Arc's history page lists visits by date only, without the "By date" and
+// "By group" tabs. Chromium shows the tabs while its Journeys feature is on,
+// so Crack turns that feature off. This reproduces what Arc's page shows,
+// not the way Arc's engine arrives at it.
+inline constexpr std::string_view kHistoryPageDefaults[] = {"Journeys"};
+
 inline std::string WithArcBrowserDefaults(std::string_view enabled,
                                           std::string disabled) {
-    return crack_privacy::WithDisabledFeatureDefaults(enabled, std::move(disabled), kArcBrowserDefaults);
+    return crack_privacy::WithDisabledFeatureDefaults(
+        enabled,
+        crack_privacy::WithDisabledFeatureDefaults(enabled, std::move(disabled), kArcBrowserDefaults),
+        kHistoryPageDefaults);
 }
 
 }  // namespace crack_behavior

@@ -197,6 +197,42 @@ static CrackKeyEventAckSetHandlerV1 ResolveKeyEventAckSetter() {
     return setter;
 }
 
+// Asking pages before a quit (engine-patches/cef/shutdown-confirmation). The
+// engine asks, one page at a time, every page whose beforeunload handler has
+// something to say. A page that agrees stays open until it is closed with
+// CrackTerminationClosePage or the confirmation is cancelled; one refusal
+// withdraws the question from every page.
+typedef void (*CrackShutdownConfirmationCallbackV1)(void* context, int proceed);
+typedef int (*CrackShutdownConfirmationStartV1)(CrackShutdownConfirmationCallbackV1 callback, void* context);
+typedef int (*CrackShutdownConfirmationCancelV1)(void);
+typedef int (*CrackShutdownConfirmationCloseBrowserV1)(int browser_id);
+static CrackShutdownConfirmationStartV1 g_shutdownConfirmationStart = nullptr;
+static CrackShutdownConfirmationCancelV1 g_shutdownConfirmationCancel = nullptr;
+static CrackShutdownConfirmationCloseBrowserV1 g_shutdownConfirmationCloseBrowser = nullptr;
+// The answer the application is waiting for and the request it belongs to.
+static void (^g_terminationCompletion)(BOOL proceed) = nil;
+static uintptr_t g_terminationRequest = 0;
+// The pages agreed and are waiting to be closed.
+static bool g_terminationConfirmed = false;
+
+static bool CrackTerminationIsAsking() { return g_terminationCompletion != nil; }
+
+// Closes a page that agreed to the quit: its unload handlers run and it is not
+// asked a second time. False for a page that was not asked, which the caller
+// closes the usual way.
+static bool CrackTerminationClosePage(CefRefPtr<CefBrowser> browser) {
+    return g_terminationConfirmed && g_shutdownConfirmationCloseBrowser && browser &&
+        g_shutdownConfirmationCloseBrowser(browser->GetIdentifier()) == 1;
+}
+
+static void CrackTerminationAnswered(void* context, int proceed) {
+    if (reinterpret_cast<uintptr_t>(context) != g_terminationRequest || !g_terminationCompletion) return;
+    void (^completion)(BOOL) = g_terminationCompletion;
+    g_terminationCompletion = nil;
+    g_terminationConfirmed = proceed != 0;
+    completion(proceed != 0);
+}
+
 // External protocol prompts (engine-patches/cef/pane-host). Chromium still
 // decides when a launch needs confirmation; the engine hands the question over
 // instead of showing its own dialog. Called on the browser UI thread.
@@ -231,6 +267,45 @@ static CrackOpenURLRequestDiscardV1 g_openURLRequestDiscard = nullptr;
 
 static void DiscardOpenURLRequest(int requestID) {
     if (requestID && g_openURLRequestDiscard) g_openURLRequestDiscard(requestID);
+}
+
+// Accessibility for web contents (engine-patches/cef/web-accessibility).
+// Chromium builds a page's accessibility tree only while an accessibility mode
+// is held; Chrome's NSApplication turns one on for assistive clients, and an
+// embedder's NSApplication has to do the same. As in Arc, an assistive client
+// that reads the application's role or sets AXManualAccessibility or
+// AXEnhancedUserInterface asks for the basic mode, which stays on until quit,
+// and VoiceOver asks for the complete mode while it runs. The engine holds the
+// modes for the whole process, so open pages get their tree at once. Each call
+// is made on the browser UI thread and returns false while the engine is not
+// running.
+typedef bool (*CrackAccessibilityModeV1)(void);
+static CrackAccessibilityModeV1 g_accessibilityEnableBasic = nullptr;
+static CrackAccessibilityModeV1 g_accessibilityEnableScreenReader = nullptr;
+static CrackAccessibilityModeV1 g_accessibilityDisable = nullptr;
+static bool g_accessibilityBasicRequested = false;
+static bool g_accessibilityVoiceOverRunning = false;
+// 0 none, 1 basic, 2 complete: the mode the engine holds.
+static int g_accessibilityAppliedLevel = 0;
+
+static void CrackUpdateWebAccessibility() {
+    const int target = g_accessibilityVoiceOverRunning ? 2 : (g_accessibilityBasicRequested ? 1 : 0);
+    if (target == g_accessibilityAppliedLevel || !g_accessibilityDisable) return;
+    bool applied;
+    if (target == 0) {
+        applied = g_accessibilityDisable();
+    } else if (target == 1) {
+        // Leaving the complete mode drops both modes, then takes the basic one again.
+        applied = (g_accessibilityAppliedLevel != 2 || g_accessibilityDisable()) && g_accessibilityEnableBasic();
+    } else {
+        applied = g_accessibilityEnableScreenReader();
+    }
+    if (applied) g_accessibilityAppliedLevel = target;
+}
+
+static void CrackRequestBasicWebAccessibility() {
+    if (!g_accessibilityVoiceOverRunning) g_accessibilityBasicRequested = true;
+    CrackUpdateWebAccessibility();
 }
 
 static NSString* CrackStringFromUTF8(const char* value) {
@@ -1020,7 +1095,9 @@ public:
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override { windows_.erase(browser->GetIdentifier()); }
 
     void CloseWindows() {
-        for (auto& entry : windows_) entry.second->GetHost()->CloseBrowser(true);
+        for (auto& entry : windows_) {
+            if (!CrackTerminationClosePage(entry.second)) entry.second->GetHost()->CloseBrowser(true);
+        }
     }
 
     bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
@@ -2178,14 +2255,17 @@ public:
         pending.callback->Continue(accepted, accepted ? CefStringFromNS(text ?: @"") : CefString());
     }
 
-    void ResetJavaScriptDialogs() {
+    // `leaving` is a forced close: it does not ask, so a beforeunload request
+    // it overtakes is answered with leave. Staying would cancel the close.
+    void ResetJavaScriptDialogs(bool leaving = false) {
         CEF_REQUIRE_UI_THREAD();
         auto pending = std::move(js_dialog_requests_);
         js_dialog_requests_.clear();
         CrackBrowser* owner = owner_;
         if (owner && [owner.delegate respondsToSelector:@selector(browserWillResetJavaScriptDialogs:)])
             [owner.delegate browserWillResetJavaScriptDialogs:owner];
-        for (auto& request : pending) request.second.callback->Continue(false, CefString());
+        for (auto& request : pending)
+            request.second.callback->Continue(leaving && request.second.before_unload, CefString());
     }
 
     void OnResetDialogState(CefRefPtr<CefBrowser> browser) override { ResetJavaScriptDialogs(); }
@@ -2194,16 +2274,27 @@ public:
                               bool is_reload, CefRefPtr<CefJSDialogCallback> callback) override {
         CEF_REQUIRE_UI_THREAD();
         CrackBrowser* o = owner_;
-        if (o && (o.isClosed || o.closeRequested)) {
-            callback->Continue(false, CefString());
+        // A forced close does not ask: the page leaves. Chromium runs
+        // beforeunload for it all the same, and staying would cancel the
+        // close and keep a browser nothing shows or closes any more.
+        if (g_quitting || (o && (o.isClosed || o.closeRequested))) {
+            callback->Continue(true, CefString());
             return true;
         }
         SynchronizeVisibleURL(browser);
-        if (!o || ![o.delegate respondsToSelector:@selector(browser:requestsBeforeUnloadConfirmation:completion:)]) return false;
-        if ([o.delegate respondsToSelector:@selector(browserShouldHandleBeforeUnloadConfirmation:)] &&
+        // Before a quit every page is asked through its owner, whatever the
+        // owner handles otherwise. A page nobody can ask for agrees: the
+        // engine's own dialog would open in a window that is not shown.
+        const bool quitting = CrackTerminationIsAsking();
+        if (!o || ![o.delegate respondsToSelector:@selector(browser:requestsBeforeUnloadConfirmation:completion:)]) {
+            if (!quitting) return false;
+            callback->Continue(true, CefString());
+            return true;
+        }
+        if (!quitting && [o.delegate respondsToSelector:@selector(browserShouldHandleBeforeUnloadConfirmation:)] &&
             ![o.delegate browserShouldHandleBeforeUnloadConfirmation:o]) return false;
         const uint64_t request_id = ++next_js_dialog_id_;
-        js_dialog_requests_[request_id] = {callback, browser};
+        js_dialog_requests_[request_id] = {callback, browser, true};
         CefRefPtr<CrackClient> client = this;
         [o.delegate browser:o requestsBeforeUnloadConfirmation:is_reload completion:^(BOOL leave) {
             client->FinishJavaScriptDialog(request_id, leave, nil);
@@ -3061,6 +3152,7 @@ private:
     struct JavaScriptDialogPending {
         CefRefPtr<CefJSDialogCallback> callback;
         CefRefPtr<CefBrowser> browser;
+        bool before_unload = false;
     };
     std::map<uint64_t, JavaScriptDialogPending> js_dialog_requests_;
     int32_t js_popups_displayed_count_ = 0;
@@ -4524,10 +4616,10 @@ static NSView* FindRenderWidgetHostView(NSView* root) {
     // CloseBrowser(true) is asynchronous. Consume dialog ownership before a
     // queued result or old sheet action can use the live but closing source.
     [self cancelNativeDialogRequests];
-    if (_client) _client->ResetJavaScriptDialogs();
+    if (_client) _client->ResetJavaScriptDialogs(true);
     [self cancelHTTPAuthenticationRequests];
     if (_browser) {
-        _browser->GetHost()->CloseBrowser(true);
+        if (!CrackTerminationClosePage(_browser)) _browser->GetHost()->CloseBrowser(true);
     } else {
         // Never created; drop it from the pending list and report closed.
         [g_pendingCreation removeObject:self];
@@ -4725,6 +4817,31 @@ static void ReadOrSetProfileNotifications(NSString* cachePath, NSNumber* setting
             g_openURLRequestTake = take;
             g_openURLRequestLoad = load;
             g_openURLRequestDiscard = discard;
+        }
+    }
+    if (void* handle = OpenLoadedCEFFramework()) {
+        auto start = reinterpret_cast<CrackShutdownConfirmationStartV1>(dlsym(handle, "cef_crack_shutdown_confirmation_start_v1"));
+        auto cancel = reinterpret_cast<CrackShutdownConfirmationCancelV1>(dlsym(handle, "cef_crack_shutdown_confirmation_cancel_v1"));
+        auto closeBrowser = reinterpret_cast<CrackShutdownConfirmationCloseBrowserV1>(
+            dlsym(handle, "cef_crack_shutdown_confirmation_close_browser_v1"));
+        dlclose(handle); // The existing CefScopedLibraryLoader still owns the framework.
+        if (start && cancel && closeBrowser) {
+            g_shutdownConfirmationStart = start;
+            g_shutdownConfirmationCancel = cancel;
+            g_shutdownConfirmationCloseBrowser = closeBrowser;
+        }
+    }
+    if (void* handle = OpenLoadedCEFFramework()) {
+        auto enableBasic = reinterpret_cast<CrackAccessibilityModeV1>(dlsym(handle, "cef_crack_accessibility_enable_basic_v1"));
+        auto enableScreenReader = reinterpret_cast<CrackAccessibilityModeV1>(dlsym(handle, "cef_crack_accessibility_enable_screen_reader_v1"));
+        auto disable = reinterpret_cast<CrackAccessibilityModeV1>(dlsym(handle, "cef_crack_accessibility_disable_v1"));
+        dlclose(handle); // The existing CefScopedLibraryLoader still owns the framework.
+        if (enableBasic && enableScreenReader && disable) {
+            g_accessibilityEnableBasic = enableBasic;
+            g_accessibilityEnableScreenReader = enableScreenReader;
+            g_accessibilityDisable = disable;
+            // Requests that arrived before the engine was running.
+            CrackUpdateWebAccessibility();
         }
     }
     if (void* handle = OpenLoadedCEFFramework()) {
@@ -4982,11 +5099,49 @@ static bool CrackExtensionPopupUnhandledKey(uint64_t popupID, void* nsEvent, voi
     if (g_externalProtocolSetHandler && CefCurrentlyOn(TID_UI)) g_externalProtocolSetHandler(nullptr, nullptr);
     g_externalProtocolSetHandler = nullptr;
     g_externalProtocolRespond = nullptr;
+    g_shutdownConfirmationStart = nullptr;
+    g_shutdownConfirmationCancel = nullptr;
+    g_shutdownConfirmationCloseBrowser = nullptr;
     CefShutdown();
     g_runtimeInitialized = false;
 }
 
++ (BOOL)askPagesBeforeTermination:(void (^)(BOOL proceed))completion {
+    NSAssert(NSThread.isMainThread, @"The quit is decided on the main thread");
+    if (g_terminationCompletion) return YES;
+    g_terminationConfirmed = false;
+    // An engine without the layer cannot ask; the pages are then closed unasked.
+    if (!g_shutdownConfirmationStart || g_quitting) return NO;
+    const uintptr_t request = ++g_terminationRequest;
+    g_terminationCompletion = [completion copy];
+    const int started = g_shutdownConfirmationStart(&CrackTerminationAnswered, reinterpret_cast<void*>(request));
+    if (started == 1) return YES;
+    g_terminationCompletion = nil;
+    if (started < 0) {
+        // A page refused before the call returned.
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(NO); });
+        return YES;
+    }
+    // 2: no page has anything to say. 0: the engine is not in a state to ask.
+    g_terminationConfirmed = started == 2;
+    return NO;
+}
+
++ (BOOL)isAskingPagesBeforeTermination { return CrackTerminationIsAsking(); }
+
++ (void)cancelTerminationConfirmation {
+    NSAssert(NSThread.isMainThread, @"The quit is decided on the main thread");
+    const bool pending = g_terminationCompletion != nil || g_terminationConfirmed;
+    g_terminationCompletion = nil;
+    ++g_terminationRequest;
+    g_terminationConfirmed = false;
+    if (pending && !g_quitting && g_shutdownConfirmationCancel) g_shutdownConfirmationCancel();
+}
+
 + (void)closeAllBrowsersAndQuit {
+    // An unanswered question no longer matters; its pages leave unasked.
+    g_terminationCompletion = nil;
+    ++g_terminationRequest;
     g_quitting = true;
     if (g_strayClient) g_strayClient->CloseWindows();
     NSArray<CrackBrowser*>* all = [g_allBrowsers allObjects];
@@ -5139,8 +5294,15 @@ static void CrackScheduleWebUndoStateRefresh(void) {
 - (BOOL)isHandlingSendEvent { return _handlingSendEvent; }
 - (void)setHandlingSendEvent:(BOOL)handlingSendEvent { _handlingSendEvent = handlingSendEvent; }
 
+static void* CrackVoiceOverObservationContext = &CrackVoiceOverObservationContext;
+
 - (void)finishLaunching {
     [super finishLaunching];
+    // VoiceOver's state, now and on every change, drives the complete web
+    // accessibility mode (CrackUpdateWebAccessibility).
+    [NSWorkspace.sharedWorkspace addObserver:self forKeyPath:@"voiceOverEnabled"
+                                     options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew
+                                     context:CrackVoiceOverObservationContext];
     // Edit > Undo/Redo: an open menu asks the page for its current answer and
     // is revalidated when the reply arrives (CrackWebUndoStateDidChange).
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
@@ -5318,9 +5480,43 @@ static id CrackTopLevelWindow(id element) {
 - (id)accessibilityFocusedWindow { return CrackTopLevelWindow([super accessibilityFocusedWindow]); }
 - (id)accessibilityMainWindow { return CrackTopLevelWindow([super accessibilityMainWindow]); }
 
+// An assistive client that reads the application's role is using it: hold the
+// basic web accessibility mode from then on, as Arc does.
+- (NSAccessibilityRole)accessibilityRole {
+    CrackRequestBasicWebAccessibility();
+    return [super accessibilityRole];
+}
+
+// AXManualAccessibility (the attribute clients set on Chromium based apps) or
+// AXEnhancedUserInterface set to true asks for the basic mode. Like Arc, the
+// application takes no other attribute through this method and does nothing
+// for false.
+- (void)accessibilitySetValue:(id)value forAttribute:(NSAccessibilityAttributeName)attribute {
+    if (![attribute isEqualToString:@"AXManualAccessibility"] &&
+        ![attribute isEqualToString:@"AXEnhancedUserInterface"]) return;
+    if ([value isKindOfClass:[NSNumber class]] && [value boolValue]) CrackRequestBasicWebAccessibility();
+}
+
+- (void)observeValueForKeyPath:(NSString*)keyPath ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id>*)change context:(void*)context {
+    if (context != CrackVoiceOverObservationContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    const bool running = [change[NSKeyValueChangeNewKey] respondsToSelector:@selector(boolValue)] &&
+        [change[NSKeyValueChangeNewKey] boolValue];
+    dispatch_block_t update = ^{
+        g_accessibilityVoiceOverRunning = running;
+        CrackUpdateWebAccessibility();
+    };
+    if (NSThread.isMainThread) update(); else dispatch_async(dispatch_get_main_queue(), update);
+}
+
 // Cmd-Q, the Dock, logout: give the delegate a say, then tear Chromium down
 // in order (browsers first, then the message loop, then CefShutdown in main).
 - (void)terminate:(id)sender {
+    // A quit that is waiting for its pages' answers is not started again.
+    if (CrackTerminationIsAsking()) return;
     id<NSApplicationDelegate> delegate = self.delegate;
     if ([delegate respondsToSelector:@selector(applicationShouldTerminate:)]) {
         NSApplicationTerminateReply reply = [delegate applicationShouldTerminate:self];

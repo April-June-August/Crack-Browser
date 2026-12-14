@@ -11,7 +11,7 @@ struct SettingsActions {
 
 /// Local browser settings, with Arc-style Profile management and no account service.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, profiles, tabs, shortcuts, links, advanced
+    case general, profiles, tabs, shortcuts, links, appIcon, advanced
     var id: String { rawValue }
 
     var title: String {
@@ -21,6 +21,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .tabs: return "Tabs"
         case .shortcuts: return "Shortcuts"
         case .links: return "Links"
+        case .appIcon: return "Icon"
         case .advanced: return "Advanced"
         }
     }
@@ -33,6 +34,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .tabs: return "square.on.square"
         case .shortcuts: return "keyboard"
         case .links: return "link"
+        case .appIcon: return "app"
         case .advanced: return "slider.horizontal.3"
         }
     }
@@ -45,6 +47,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
     private let store: SidebarStore
     private let bindings: KeyBindingRegistry
+    private let downloads: DownloadCenter
     private let actions: SettingsActions
     private var selectedPane: SettingsPane = .general
     private var paneControllers: [SettingsPane: NSViewController] = [:]
@@ -53,9 +56,10 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
     private let linksState = LinksPaneState()
     private var systemShortcutsTask: Task<Void, Never>?
 
-    init(store: SidebarStore, bindings: KeyBindingRegistry, actions: SettingsActions) {
+    init(store: SidebarStore, bindings: KeyBindingRegistry, downloads: DownloadCenter, actions: SettingsActions) {
         self.store = store
         self.bindings = bindings
+        self.downloads = downloads
         self.actions = actions
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable],
                               backing: .buffered, defer: true)
@@ -161,7 +165,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
     private func makePaneController(_ pane: SettingsPane) -> NSViewController {
         let root = SettingsPaneContent(pane: pane, actions: actions, shortcutsState: shortcutsState,
                                        linksState: linksState)
-            .environment(store).environment(bindings)
+            .environment(store).environment(bindings).environment(downloads)
         // Arc's panes use NSHostingController.init(rootView:). Keep native controller
         // sizing instead of overriding NSHostingView options.
         return NSHostingController(rootView: root.focusEffectDisabled())
@@ -208,6 +212,7 @@ private struct SettingsPaneContent: View {
             case .tabs: TabsPane()
             case .shortcuts: ShortcutsPane(state: shortcutsState, openURL: actions.openURL)
             case .links: LinksPane(state: linksState)
+            case .appIcon: AppIconPane()
             case .advanced: AdvancedPane(actions: actions)
             }
         }

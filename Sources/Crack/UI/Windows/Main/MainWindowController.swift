@@ -38,14 +38,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     private var tabSwitcherExcludedIDs = Set<UUID>()
     private var tabSwitcherActivityTimer: WindowRecencyClock?
     private var tabSwitcherClosingRows = Set<UUID>()
+    /// Sidebar items whose pages were asked to close and have not all answered.
+    private var itemsClosingAfterPages = Set<UUID>()
     private var tabSwitcherArchiveObserver: UUID?
     @MainActor private final class BeforeUnloadRequest {
         let tabID: UUID
         let isReload: Bool
+        /// Asked before the app quits rather than before the tab closes.
+        let beforeQuit: Bool
         private let completion: (Bool) -> Void
         private var completed = false
-        init(tabID: UUID, isReload: Bool, completion: @escaping (Bool) -> Void) {
-            self.tabID = tabID; self.isReload = isReload; self.completion = completion
+        init(tabID: UUID, isReload: Bool, beforeQuit: Bool, completion: @escaping (Bool) -> Void) {
+            self.tabID = tabID; self.isReload = isReload; self.beforeQuit = beforeQuit; self.completion = completion
         }
         func finish(_ leave: Bool) {
             guard !completed else { return }
@@ -356,13 +360,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     }
 
     /// Restore a tab from the Archive and say where it went. Unselected, the
-    /// toast adds "Click to view."
+    /// toast adds "Click to view." Clicking the toast selects the restored
+    /// tab, which also shows its Space when another one is in view.
     @discardableResult
     func restoreArchivedTab(_ id: UUID, select: Bool = true) -> SidebarItem? {
         guard let item = store.restoreArchived(id, select: select) else { return nil }
         if let location = store.spaceID(ofItem: item.id).flatMap({ store.space($0)?.title }), !location.isEmpty {
-            // The toast has no action of its own; a click only dismisses it.
-            showWindowToast(.tabUnarchived(item.id, location: location, isSelected: store.selectedTabID == item.id)) {}
+            showWindowToast(.tabUnarchived(item.id, location: location, isSelected: store.selectedTabID == item.id)) { [weak self] in
+                // A tab closed again before the click is left alone. Selecting
+                // it also leaves the Library, as any selection does.
+                guard let self, self.store.item(item.id)?.isTab == true else { return }
+                self.store.selectTab(item.id)
+            }
         }
         return item
     }
@@ -625,8 +634,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
         }
         sidebarActions.titleBarDoubleClick = { [weak self] in (self?.window as? CrackWindow)?.performTitleDoubleClickAction() }
         sidebarActions.openCommandBar = { [weak self] mode in self?.openCommandBar(mode) }
-        sidebarActions.closeTab = { [weak self] id in self?.closeTab(id) }
-        sidebarActions.closeSplitGroup = { [weak self] id in self?.closeSplitGroup(id) }
+        sidebarActions.closeTab = { [weak self] id in
+            self?.closeWhenPagesAgree([id]) { agreed in if agreed.contains(id) { self?.closeTab(id) } }
+        }
+        sidebarActions.closeSplitGroup = { [weak self] id in
+            self?.closeWhenPagesAgree([id]) { agreed in if agreed.contains(id) { self?.closeSplitGroup(id) } }
+        }
+        sidebarActions.closeWhenPagesAgree = { [weak self] ids, close in self?.closeWhenPagesAgree(ids, close: close) }
         sidebarActions.goBack = { [weak self] in self?.navigateBack() }
         sidebarActions.goForward = { [weak self] in self?.navigateForward() }
         sidebarActions.reload = { [weak self] in
@@ -1122,11 +1136,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     /// Arc's "Close this Split Pane" (⌃⇧-): the pane's tab closes like any tab;
     /// the split keeps the other panes.
     func closeSplitPane(_ id: UUID) {
-        guard store.splitContaining(id) != nil else { closeTab(id); return }
-        if store.item(id)?.isEmptyTab == true {
-            store.archiveTab(id, reason: .manual)
-        } else {
-            closeTab(id)
+        // The pane's page is asked first, like any tab close (closeWhenPagesAgree).
+        closeWhenPagesAgree([id]) { [weak self] agreed in
+            guard let self, agreed.contains(id) else { return }
+            guard self.store.splitContaining(id) != nil else { self.closeTab(id); return }
+            if self.store.item(id)?.isEmptyTab == true {
+                self.store.archiveTab(id, reason: .manual)
+            } else {
+                self.closeTab(id)
+            }
         }
     }
 
@@ -1193,7 +1211,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
 
     func browserManagerConfirmBeforeUnload(tabID: UUID, isReload: Bool, completion: @escaping (Bool) -> Void) {
         guard !closed else { completion(false); return }
-        beforeUnloadQueue.append(BeforeUnloadRequest(tabID: tabID, isReload: isReload, completion: completion))
+        let beforeQuit = CrackCEFRuntime.isAskingPagesBeforeTermination()
+        beforeUnloadQueue.append(BeforeUnloadRequest(tabID: tabID, isReload: isReload,
+                                                     beforeQuit: beforeQuit, completion: completion))
+        // A page asked before a quit can be in any window; the question has to
+        // be seen to be answered.
+        if beforeQuit { window?.makeKeyAndOrderFront(nil) }
         presentNextBeforeUnloadPrompt()
     }
 
@@ -1201,6 +1224,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
         guard !closed, activeBeforeUnloadRequest == nil, let window,
               window.attachedSheet == nil, !beforeUnloadQueue.isEmpty else { return }
         let request = beforeUnloadQueue.removeFirst()
+        // A page that is not on screen is brought into view first: Arc selects
+        // its tab, then asks. This is how a quit goes to each page it asks, and
+        // how closing a background tab goes to that tab.
+        if store.item(request.tabID)?.isTab == true,
+           isSpaceLibrarySelected || !browsers.visibleTabIDs.contains(request.tabID) {
+            if isSpaceLibrarySelected, let space = store.spaceID(ofItem: request.tabID) {
+                leaveLibrary(for: space, selecting: request.tabID)
+            } else {
+                store.selectTab(request.tabID)
+            }
+            // The window follows the store on the next turn; show the page now
+            // so it is on screen behind the question.
+            refresh()
+        }
+        // A page is usually the key window (a child docked over this one). A
+        // sheet begun over it took its first click only to become key, so
+        // Cancel or OK had to be clicked twice; make this window key first,
+        // as the question before a quit already does.
+        if NSApp.isActive { window.makeKeyAndOrderFront(nil) }
         // Public CEF does not supply Arc's finished title; the existing title
         // and body remain transport adaptations. Native actions/tags follow
         // the confirmed normal beforeunload NSAlert helper.
@@ -1645,26 +1687,75 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     func closeCurrentTab() {
         // ⌘W with tabs picked in the sidebar closes all of them.
         if !sidebarUI.multiSelection.isEmpty {
-            let ids = sidebarUI.closablePicks(in: store)
+            let picks = sidebarUI.closablePicks(in: store)
             sidebarUI.clearPicks()
-            // Picks are sidebar rows: a split row stands for its panes and
-            // closes as its group; the open row still goes last.
-            let open = store.selectedTabID
-            let openRow = open.map { store.splitContaining($0)?.id ?? $0 }
-            store.withTabSwitcherArchiveBatch {
-                store.withClosedItemsUndo {
-                    for id in ids where id != openRow {
-                        if store.item(id)?.isSplit == true { closeSplitGroup(id) } else { closeTab(id, excluding: ids) }
-                    }
-                    if let open, let openRow, ids.contains(openRow) {
-                        if openRow != open { closeSplitGroup(openRow) } else { closeFocusedTab(open, excluding: ids) }
-                    }
-                }
-            }
+            closeWhenPagesAgree(Array(picks)) { [weak self] agreed in self?.closePickedRows(Set(agreed)) }
             return
         }
         guard let id = store.selectedTabID else { return }
-        closeFocusedTab(id)
+        // A pinned split leaf closes its whole split (closeFocusedTab).
+        let row = store.isPinned(id) ? (store.splitContaining(id)?.id ?? id) : id
+        closeWhenPagesAgree([row]) { [weak self] agreed in
+            guard let self, agreed.contains(row), self.store.item(id)?.isTab == true else { return }
+            self.closeFocusedTab(id)
+        }
+    }
+
+    private func closePickedRows(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        // Picks are sidebar rows: a split row stands for its panes and
+        // closes as its group; the open row still goes last.
+        let open = store.selectedTabID
+        let openRow = open.map { store.splitContaining($0)?.id ?? $0 }
+        store.withTabSwitcherArchiveBatch {
+            store.withClosedItemsUndo {
+                for id in ids where id != openRow {
+                    if store.item(id)?.isSplit == true { closeSplitGroup(id) } else { closeTab(id, excluding: ids) }
+                }
+                if let open, let openRow, ids.contains(openRow) {
+                    if openRow != open { closeSplitGroup(openRow) } else { closeFocusedTab(open, excluding: ids) }
+                }
+            }
+        }
+    }
+
+    /// Arc closes an item's pages before it removes the item. A page with a
+    /// beforeunload handler asks the user first, and an item whose page asks
+    /// to stay keeps its place. `close` runs once every page has answered,
+    /// with the items whose pages all agreed. Items with no live page close
+    /// at once, as before.
+    func closeWhenPagesAgree(_ itemIDs: [UUID], close: @escaping ([UUID]) -> Void) {
+        var seen = Set<UUID>()
+        // An item already waiting for its pages is not asked again.
+        let items = itemIDs.filter { !itemsClosingAfterPages.contains($0) && seen.insert($0).inserted }
+        var pagesByItem: [UUID: [UUID]] = [:]
+        for id in items { pagesByItem[id] = pagesClosing(with: id) }
+        let pages = Array(Set(pagesByItem.values.joined()))
+        guard pages.contains(where: { browsers.runtime(for: $0) != nil }) else { close(items); return }
+        itemsClosingAfterPages.formUnion(items)
+        var unanswered = pages.count
+        var refused = Set<UUID>()
+        // The close itself waits for each page's engine close, as the tab
+        // switcher's close does (BrowserManager.requestCloseForTab).
+        for page in pages {
+            browsers.requestCloseForTab(page) { [weak self] agreed in
+                guard let self else { return }
+                if !agreed { refused.insert(page) }
+                unanswered -= 1
+                guard unanswered == 0 else { return }
+                self.itemsClosingAfterPages.subtract(items)
+                let closing = items.filter { pagesByItem[$0, default: []].allSatisfy { !refused.contains($0) } }
+                if !self.closed { close(closing) }
+                self.browsers.deferredRuntimeIDs.subtract(pages)
+                if !self.closed { self.refresh() }
+            }
+        }
+    }
+
+    private func pagesClosing(with itemID: UUID) -> [UUID] {
+        guard let item = store.item(itemID) else { return [] }
+        if item.isSplit { return item.children.filter { store.item($0)?.isTab == true } }
+        return item.isTab ? [itemID] : []
     }
 
     private func closeFocusedTab(_ id: UUID, excluding: Set<UUID> = []) {
@@ -3101,6 +3192,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     var isSpaceLibrarySelected: Bool { librarySection != nil }
     var isSpaceCreationSelected: Bool { sidebarUI.spaceCreationSelected }
 
+    /// Leave the Library for a Space, selecting a tab there when one is given.
+    /// The Library, the focused Space and the selection change in one step, so
+    /// the sidebar pages settle straight on that Space.
+    private func leaveLibrary(for spaceID: UUID, selecting tabID: UUID?) {
+        setSpaceSwipeLibrarySelected(false)
+        store.focusSpace(spaceID)
+        if let tabID { store.selectTab(tabID) }
+        spaceSwiper?.selectionChanged()
+    }
+
     private func makeSpaceLibraryHost(section: LibrarySection = .spaces) -> NSHostingView<AnyView> {
         if let host = libraryPagingHost { return host }
         let host = NSHostingView(rootView: AnyView(LibraryView(initialSection: section, nameEditing: libraryNameEditing,
@@ -3109,11 +3210,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
             // several tabs can be put back in a row.
             self?.restoreArchivedTab(id, select: false)
         }, onOpen: { [weak self] spaceID, tabID in
-            guard let self else { return }
-            self.setSpaceSwipeLibrarySelected(false)
-            self.store.focusSpace(spaceID)
-            if let tabID { self.store.selectTab(tabID) }
-            self.spaceSwiper?.selectionChanged()
+            self?.leaveLibrary(for: spaceID, selecting: tabID)
         }, onEdit: { [weak self] space in
             self?.showSpaceEditor(space: space)
         }, boostActions: LibraryBoostActions(open: { [weak self] boost in

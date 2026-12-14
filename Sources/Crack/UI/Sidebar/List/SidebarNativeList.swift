@@ -1057,7 +1057,17 @@ struct SidebarNativeList: NSViewRepresentable {
                 // sidebar root rejects external payloads; only a genuine row
                 // or a native between-row boundary may accept them here.
                 guard let row = node.entry.row else { return nil }
-                guard store.item(row.id) != nil else { return nil }
+                guard let target = store.item(row.id) else { return nil }
+                // External content dropped on a tab's middle lands right below the
+                // tab as its sibling, with the same marker as its lower edge. Arc
+                // makes it a hidden child of the tab instead.
+                if target.isTab { return relative(node, before: false) }
+                // A split that cannot hold every new pane is treated the same way:
+                // all of the content lands below it, none of it inside.
+                let count = value.delegate.ui.listDrop?.externalStrings.count ?? 1
+                if target.isSplit, target.children.count + count > SidebarStore.maximumSplitPanes {
+                    return relative(node, before: false)
+                }
                 return (.into(row.id), .absolute(parent: row.id, index: 0), node, NSOutlineViewDropOnItemIndex, false)
             }
             if let item, let row = item.entry.row, let location {
@@ -1096,7 +1106,10 @@ struct SidebarNativeList: NSViewRepresentable {
                 }
                 return relative(anchor, before: childIndex == 0)
             }
-            if let row = item?.entry.row { return location == nil ? absolute(row.id, 0) : nil }
+            if let item, let row = item.entry.row {
+                guard location == nil else { return nil }
+                return row.item.isTab ? on(item) : absolute(row.id, 0)
+            }
             return sectionBoundary(.newTab)
         }
 

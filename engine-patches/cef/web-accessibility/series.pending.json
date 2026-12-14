@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "chromium_commit": "1a2e4e6fe632976b81792a677a258fff32de7c05",
+  "cef_commit": "69a489b1dd77e5af1f2523665120b4f882cd39d6",
+  "patch": "web-accessibility.patch",
+  "patch_sha256": "68ec7f988886eac737d383638791c1fc9d816901bb6ad3c924b7d4e50b4f0cf8",
+  "files": [
+    {
+      "path": "cef/libcef/browser/browser_platform_delegate.cc",
+      "before": "b2bb3463d9ed8d971afcd0e8929b18c0e9986748d20812b8bbc831d0a95ae243",
+      "after": "fad152e8cee474e5526e003488e58c1279c4e0e88e91442dc50e4076bd5d07d1"
+    }
+  ]
+}

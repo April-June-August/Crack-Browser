@@ -1,10 +1,17 @@
 import Foundation
 
 extension SidebarStore {
-    /// External on-row drops use Arc's absolute(parentID: target, index: 0),
-    /// including a tab target. They do not inherit internal drag split rules.
-    /// Before/after native proposals arrive as the resolved parent and index.
-    func sidebarExternalDropLocation(_ target: SidebarListDrop.Target?, in spaceID: UUID) -> (parent: UUID, index: Int)? {
+    /// External on-row drops insert at index 0 under the target. They do not
+    /// inherit internal drag split rules. Before/after native proposals arrive
+    /// as the resolved parent and index.
+    ///
+    /// A tab is never a valid parent: the sidebar does not list a tab's
+    /// children, so the new tab would be invisible. Arc accepts a tab here.
+    ///
+    /// A split is a valid parent only if all `count` new panes fit, the same
+    /// limit as an internal drag. The list proposes the place below it otherwise.
+    func sidebarExternalDropLocation(_ target: SidebarListDrop.Target?, in spaceID: UUID,
+                                     adding count: Int = 1) -> (parent: UUID, index: Int)? {
         guard spaces[spaceID] != nil else { return nil }
         let parentID: UUID
         let index: Int
@@ -13,7 +20,8 @@ extension SidebarStore {
         case .into(let item)?: parentID = item; index = 0
         default: return nil
         }
-        guard let parent = item(parentID), (0...parent.children.count).contains(index) else { return nil }
+        guard let parent = item(parentID), !parent.isTab, (0...parent.children.count).contains(index) else { return nil }
+        if parent.isSplit, parent.children.count + count > Self.maximumSplitPanes { return nil }
         switch rootContainer(of: parentID) {
         case .pinned(let owner)?, .today(let owner)?:
             guard owner == spaceID else { return nil }
@@ -28,7 +36,7 @@ extension SidebarStore {
     func createTabsFromSidebarDrop(_ strings: [String], in spaceID: UUID,
                                    target: SidebarListDrop.Target?, strategy suppliedStrategy: SidebarExternalInsertionStrategy? = nil) -> [UUID]? {
         guard !strings.isEmpty, strings.allSatisfy({ !$0.isEmpty }),
-              let location = sidebarExternalDropLocation(target, in: spaceID),
+              let location = sidebarExternalDropLocation(target, in: spaceID, adding: strings.count),
               let space = spaces[spaceID], let profile = profile(space.profileID) else { return nil }
         // Arc's exact loose-URL parser is separate from Crack's command bar.
         // The supported per-profile SearchEngine templates are the existing
